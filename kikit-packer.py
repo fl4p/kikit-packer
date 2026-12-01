@@ -515,6 +515,9 @@ class Plugin(LayoutPlugin):
         boards = normalize_boards(config_data.get("boards"))
         if not boards:
             raise RuntimeError(f"No boards listed in '{config_file}'")
+        merge_titles = config_data.get("merge_board_titles", True)
+        if not isinstance(merge_titles, bool):
+            raise RuntimeError(f"merge_board_titles: expected true or false, got '{merge_titles}'")
 
         # TODO use math.gcd
         # scale extents for better numerical stability, not sure if necessary
@@ -539,6 +542,7 @@ class Plugin(LayoutPlugin):
         # another 90deg. A variant is (angle, rotated board bbox, margin).
         placements = []
         names = []
+        labels = []  # for the panel title
         sizes, turned_sizes, groups = [], [], []
 
         for board_name, board_config in boards:
@@ -556,12 +560,15 @@ class Plugin(LayoutPlugin):
             if "filename" in board_config:
                 filename = resolve_path(board_config["filename"], config_file)
                 source_board = pcbnew.LoadBoard(str(filename))
+                title_block = source_board.GetTitleBlock()
+                label = "-".join(filter(None, (title_block.GetTitle(), title_block.GetRevision()))) or board_name
                 area = findBoardBoundingBox(source_board)
                 print(f"Extracted board {board_name} from {filename}; count: {count}")
             else:
                 if main_board is None:
                     main_board = pcbnew.LoadBoard(mainInputFile)
                 source_board = main_board
+                label = board_name
                 area = extractSourceAreaByAnnotation(main_board, board_name, layer)
                 filename = mainInputFile
                 print(f"Extracted board reference {board_name}; count: {count}")
@@ -602,6 +609,7 @@ class Plugin(LayoutPlugin):
                 groups.append(list(range(first, first + count)))
             placements.extend([(filename, area, tolerance, variants)] * count)
             names.extend([board_name] * count)
+            labels.append(f"{count}x {label}" if count > 1 else label)
             if filename == mainInputFile:
                 annotated.append((board_name, area, tolerance))
 
@@ -725,6 +733,14 @@ class Plugin(LayoutPlugin):
                 inheritDrc=False,
                 bakeText=True,
             )
+
+        # List the packed boards in the panel's title block instead of keeping
+        # the title and revision of the main board.
+        if merge_titles:
+            title_block = panel.board.GetTitleBlock()
+            title_block.SetTitle(" + ".join(labels))
+            title_block.SetRevision("")
+            panel.setTitleBlock(title_block)
 
         # Parts sticking out of a board on the outside of the panel can reach
         # into the frame or rails, which KiKit places from the outlines only.

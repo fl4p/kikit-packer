@@ -127,6 +127,10 @@ kikit panelize \
 
 The main board command line argument (`main_board.kicad_pcb` here) and output file (`combined.kicad_pcb`) are relative to
 the current working directory. The output board will have the same board setup (DRC etc.) as the main board file.
+With `merge_board_titles: true` (the default) in the `.yaml` file, the panel's title lists the packed boards by
+their own title and revision (`MCU-1.0 + 5x PSU-2.1`), and its revision is left empty. A board without a title,
+or taken from the main board file, is listed by its name in the `.yaml` file. Set it to `false` to keep the main
+board's title and revision.
 
 ## V-cuts
 
