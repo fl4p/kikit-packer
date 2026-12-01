@@ -104,6 +104,10 @@ Per-board keys:
   `false` for boards that set `rotate`; set it to `true` explicitly to make `rotate` only the preferred angle.
   Among equally dense layouts the packer keeps boards at their `rotate` angle.
 
+A top-level `pack: row` or `pack: column` places the boards in a single row or column, in the
+order listed (see [V-cuts](#v-cuts)). They are aligned at the top or left edge; add `center: true`
+to center them across the row or column instead.
+
 Lengths take KiKit units (`2mm`, `0.5in`, ...). A bare number is read as millimetres.
 Angles take KiKit units (`90deg`, `0.5rad`). A bare number is read as degrees.
 

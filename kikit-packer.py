@@ -40,9 +40,10 @@ def rotation_subsets(groups):
         yield frozenset(chain.from_iterable(g[:k] for g, k in zip(groups, counts)))
 
 
-def strip_pack(sizes, axis, max_width=None, max_height=None):
+def strip_pack(sizes, axis, max_width=None, max_height=None, center=False):
     """Place all rectangles in one row (axis=0) or one column (axis=1), aligned at the top/left
-    edge. A strip is the simplest layout whose V-cuts never cross another board."""
+    edge, or centered across the strip. A strip is the simplest layout whose V-cuts never cross
+    another board."""
     positions, cursor = [], 0
     for w, h in sizes:
         positions.append((cursor, 0) if axis == 0 else (0, cursor))
@@ -51,6 +52,9 @@ def strip_pack(sizes, axis, max_width=None, max_height=None):
     extent_h = cursor if axis == 1 else max(h for _, h in sizes)
     if (max_width is not None and extent_w > max_width) or (max_height is not None and extent_h > max_height):
         raise PackingImpossibleError("strip exceeds max_width/max_height", [])
+    if center:
+        positions = [(x, (extent_h - h) // 2) if axis == 0 else ((extent_w - w) // 2, y)
+                     for (x, y), (w, h) in zip(positions, sizes)]
     return positions
 
 
@@ -149,7 +153,7 @@ PACK_MODES = ("free", "row", "column", "vcut")
 
 
 def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_height=None,
-                 mode="free", accept=(), stats=None):
+                 mode="free", accept=(), stats=None, center=False):
     """
     sizes[i]: (w, h) of rectangle i in its configured orientation.
     turned_sizes[i]: (w, h) of rectangle i turned by another 90deg, or None if
@@ -158,6 +162,8 @@ def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_heig
     one group per rotatable rectangle, i.e. the full powerset.
 
     mode: "free" (rpack), "row" or "column" (one strip), "vcut" (all three).
+    center: center the boards across a row or column instead of aligning them
+    at the top/left edge.
     accept: checks in order of preference, each accept(turned flags, positions)
     -> bool. A layout that fits is ranked by the first check it passes and is
     dropped if it passes none; the best layout of the best rank wins. With no
@@ -177,8 +183,8 @@ def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_heig
     assert all(turned_sizes[i] is not None for g in groups for i in g)
 
     free = lambda sz: pack(sz, max_width=max_width, max_height=max_height)
-    row = lambda sz: strip_pack(sz, 0, max_width, max_height)
-    column = lambda sz: strip_pack(sz, 1, max_width, max_height)
+    row = lambda sz: strip_pack(sz, 0, max_width, max_height, center)
+    column = lambda sz: strip_pack(sz, 1, max_width, max_height, center)
     packers = {"free": [free], "row": [row], "column": [column], "vcut": [free, row, column]}[mode]
 
     areas = np.array([w * h for w, h in sizes])
@@ -530,6 +536,9 @@ class Plugin(LayoutPlugin):
         mode = config_data.get("pack", "vcut" if vcuts else "free")
         if mode not in PACK_MODES:
             raise RuntimeError(f"pack: '{mode}' unknown, use one of {', '.join(PACK_MODES)}")
+        center = config_data.get("center", False)
+        if not isinstance(center, bool):
+            raise RuntimeError(f"center: expected true or false, got '{center}'")
         copy_outlines = []  # per copy, per variant: board outline relative to the variant's bbox
 
         main_board = None
@@ -667,7 +676,7 @@ class Plugin(LayoutPlugin):
         stats = {"candidates": []} if vcuts and any(framed_sides) else {}
         best_rotates, best_positions = optimal_pack(
             sizes, turned_sizes, groups, max_width=pack_max_w, max_height=pack_max_h,
-            mode=mode, accept=checks, stats=stats,
+            mode=mode, accept=checks, stats=stats, center=center,
         )
 
         hint = ""
