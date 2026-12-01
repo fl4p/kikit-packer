@@ -64,11 +64,12 @@ class MainFrame(wx.Frame):
         controls.Add(wx.StaticText(panel, label="Boards"), 0, wx.LEFT | wx.RIGHT, 8)
         controls.Add(self.boards, 1, wx.EXPAND | wx.ALL, 8)
 
-        settings = wx.FlexGridSizer(cols=4, hgap=8, vgap=6)
-        settings.AddGrowableCol(1, 1)
-        settings.AddGrowableCol(3, 1)
+        settings = wx.GridBagSizer(hgap=8, vgap=6)
         self.authority = wx.FilePickerCtrl(panel, wildcard="KiCad boards (*.kicad_pcb)|*.kicad_pcb")
         self.reference_only = wx.CheckBox(panel, label="Reference only")
+        self.reference_only.SetToolTip(
+            "Use the authority board only for its stackup, thickness and rules; do not place it on the panel."
+        )
         self.output = wx.FilePickerCtrl(panel, wildcard="KiCad boards (*.kicad_pcb)|*.kicad_pcb", style=wx.FLP_SAVE | wx.FLP_USE_TEXTCTRL)
         self.max_width = wx.TextCtrl(panel)
         self.max_height = wx.TextCtrl(panel)
@@ -87,23 +88,36 @@ class MainFrame(wx.Frame):
         self.mill_radius = wx.SpinCtrlDouble(panel, min=0, max=100, initial=1, inc=0.1)
         self.allow_mixed_layers = wx.CheckBox(panel, label="Allow mixed layer subsets")
         self.allow_mixed_thickness = wx.CheckBox(panel, label="Allow mixed thickness")
+        # Authority and output span the full width; the reference-only checkbox
+        # sits right after the authority picker it qualifies.
+        authority_row = wx.BoxSizer(wx.HORIZONTAL)
+        authority_row.Add(self.authority, 1, wx.EXPAND | wx.RIGHT, 8)
+        authority_row.Add(self.reference_only, 0, wx.ALIGN_CENTER_VERTICAL)
+        wide_rows = [("Authority", authority_row), ("Output", self.output)]
         pairs = [
-            ("Authority", self.authority, "", self.reference_only),
-            ("Output", self.output, "", wx.StaticText(panel, label="")),
             ("Max width mm", self.max_width, "Max height mm", self.max_height),
             ("Tab mode", self.tab_mode, "Tab width mm", self.tab_width),
             ("Horizontal tabs", self.tab_hcount, "Vertical tabs", self.tab_vcount),
             ("Tab minimum distance mm", self.tab_min_distance, "Cut mode", self.cut_mode),
             ("Mousebite drill mm", self.cut_drill, "Mousebite spacing mm", self.cut_spacing),
             ("Mousebite offset mm", self.cut_offset, "Mousebite prolong mm", self.cut_prolong),
-            ("Mill radius mm", self.mill_radius, "", wx.StaticText(panel, label="")),
+            ("Mill radius mm", self.mill_radius, "", None),
             ("", self.allow_mixed_layers, "", self.allow_mixed_thickness),
         ]
+        row = 0
+        for label, item in wide_rows:
+            settings.Add(wx.StaticText(panel, label=label), (row, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+            settings.Add(item, (row, 1), span=(1, 3), flag=wx.EXPAND)
+            row += 1
         for left_label, left, right_label, right in pairs:
-            settings.Add(wx.StaticText(panel, label=left_label), 0, wx.ALIGN_CENTER_VERTICAL)
-            settings.Add(left, 1, wx.EXPAND)
-            settings.Add(wx.StaticText(panel, label=right_label), 0, wx.ALIGN_CENTER_VERTICAL)
-            settings.Add(right, 1, wx.EXPAND)
+            settings.Add(wx.StaticText(panel, label=left_label), (row, 0), flag=wx.ALIGN_CENTER_VERTICAL)
+            settings.Add(left, (row, 1), flag=wx.EXPAND)
+            settings.Add(wx.StaticText(panel, label=right_label), (row, 2), flag=wx.ALIGN_CENTER_VERTICAL)
+            if right is not None:
+                settings.Add(right, (row, 3), flag=wx.EXPAND)
+            row += 1
+        settings.AddGrowableCol(1, 1)
+        settings.AddGrowableCol(3, 1)
         controls.Add(settings, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         self.preview = Preview(panel)
