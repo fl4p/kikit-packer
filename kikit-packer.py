@@ -571,7 +571,7 @@ class Plugin(LayoutPlugin):
                 filename = resolve_path(board_config["filename"], config_file)
                 source_board = pcbnew.LoadBoard(str(filename))
                 title_block = source_board.GetTitleBlock()
-                label = "-".join(filter(None, (title_block.GetTitle(), title_block.GetRevision()))) or board_name
+                label = "-".join(filter(None, (title_block.GetTitle() or board_name, title_block.GetRevision())))
                 from_files = True
                 area = findBoardBoundingBox(source_board)
                 print(f"Extracted board {board_name} from {filename}; count: {count}")
