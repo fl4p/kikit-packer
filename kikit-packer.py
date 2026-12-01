@@ -542,7 +542,8 @@ class Plugin(LayoutPlugin):
         # another 90deg. A variant is (angle, rotated board bbox, margin).
         placements = []
         names = []
-        labels = []  # for the panel title
+        labels = {}  # panel title: copies per board label, in config order
+        from_files = False  # any board loaded from its own file
         sizes, turned_sizes, groups = [], [], []
 
         for board_name, board_config in boards:
@@ -562,6 +563,7 @@ class Plugin(LayoutPlugin):
                 source_board = pcbnew.LoadBoard(str(filename))
                 title_block = source_board.GetTitleBlock()
                 label = "-".join(filter(None, (title_block.GetTitle(), title_block.GetRevision()))) or board_name
+                from_files = True
                 area = findBoardBoundingBox(source_board)
                 print(f"Extracted board {board_name} from {filename}; count: {count}")
             else:
@@ -609,7 +611,7 @@ class Plugin(LayoutPlugin):
                 groups.append(list(range(first, first + count)))
             placements.extend([(filename, area, tolerance, variants)] * count)
             names.extend([board_name] * count)
-            labels.append(f"{count}x {label}" if count > 1 else label)
+            labels[label] = labels.get(label, 0) + count
             if filename == mainInputFile:
                 annotated.append((board_name, area, tolerance))
 
@@ -735,10 +737,12 @@ class Plugin(LayoutPlugin):
             )
 
         # List the packed boards in the panel's title block instead of keeping
-        # the title and revision of the main board.
-        if merge_titles:
+        # the title and revision of the main board. A panel made only from
+        # annotations in the main board keeps that board's title: their names
+        # in the .yaml say less than it does.
+        if merge_titles and from_files:
             title_block = panel.board.GetTitleBlock()
-            title_block.SetTitle(" + ".join(labels))
+            title_block.SetTitle(" + ".join(f"{n}x {label}" if n > 1 else label for label, n in labels.items()))
             title_block.SetRevision("")
             panel.setTitleBlock(title_block)
 
