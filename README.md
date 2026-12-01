@@ -132,7 +132,8 @@ kikit panelize \
 The main board command line argument (`main_board.kicad_pcb` here) and output file (`combined.kicad_pcb`) are relative to
 the current working directory. The output board will have the same board setup (DRC etc.) as the main board file.
 With `merge_board_titles: true` (the default) in the `.yaml` file, the panel's title lists the packed boards by
-their own title and revision (`MCU-1.0 + 5x PSU-2.1`), and its revision is left empty. A board file without a
+their own title and revision (`MCU-1.0 + 5x PSU-2.1`), and its revision is left empty. Text variables in them
+(`${PROJECT_TITLE}`) are expanded from the board's own project. A board file without a
 title is listed by its name in the `.yaml` file and its revision, if set (`PSU-2.1`); a board taken from the main
 board file by its name alone. Copies of a board listed under
 several names are counted together. A panel made only from annotations in the main board keeps the main board's

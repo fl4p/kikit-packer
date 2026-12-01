@@ -570,8 +570,12 @@ class Plugin(LayoutPlugin):
             if "filename" in board_config:
                 filename = resolve_path(board_config["filename"], config_file)
                 source_board = pcbnew.LoadBoard(str(filename))
+                # Expand text variables (${PROJECT_TITLE}, ...) against the source board's
+                # project: left as is, KiCad would expand them against the panel's.
                 title_block = source_board.GetTitleBlock()
-                label = "-".join(filter(None, (title_block.GetTitle() or board_name, title_block.GetRevision())))
+                title, revision = (pcbnew.ExpandTextVars(s, source_board.GetProject())
+                                   for s in (title_block.GetTitle(), title_block.GetRevision()))
+                label = "-".join(filter(None, (title or board_name, revision)))
                 from_files = True
                 area = findBoardBoundingBox(source_board)
                 print(f"Extracted board {board_name} from {filename}; count: {count}")
