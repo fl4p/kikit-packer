@@ -20,6 +20,20 @@ from kikit.substrate import Substrate
 from kikit.units import mm, readAngle, readLength
 from rpack import PackingImpossibleError, pack, packing_density
 
+# Shared with the packaged app in kikit_packer/: reference-text handling and the
+# FlatEdgeTabs tab plugin (usable as `--tabs 'plugin; code: kikit-packer.py.FlatEdgeTabs'`).
+import sys
+
+_checkout = str(Path(__file__).resolve().parent)
+_added = _checkout not in sys.path
+if _added:
+    sys.path.insert(0, _checkout)
+try:
+    from kikit_packer.plugin import FlatEdgeTabs, keep_reference_text, recording_renamer
+finally:
+    if _added and sys.path[0] == _checkout:
+        sys.path.pop(0)
+
 
 def powerset(iterable):
     "powerset([1,2,3]) --> () (1,) (2,) (3,) (1,2) (1,3) (2,3) (1,2,3)"
@@ -502,6 +516,13 @@ class Plugin(LayoutPlugin):
 
         with open(config_file, "r") as file:
             config_data = yaml.safe_load(file) or {}
+        if not isinstance(config_data, dict):
+            raise RuntimeError(f"'{config_file}': expected a mapping at the top level")
+        if "version" in config_data:
+            raise RuntimeError(
+                "versioned projects must be generated with 'kikit-packer pack'; "
+                "raw KiKit invocation cannot enforce project-owned tabs, cuts, and post settings"
+            )
 
         # The layer for annotation-based extraction is fixed to Edge.Cuts: upstream
         # KiKit only honours a custom layer for annotations, not for whole-board
@@ -726,13 +747,14 @@ class Plugin(LayoutPlugin):
         panel.sourcePaths.add(mainInputFile)
 
         netRenamer = lambda n, orig: self.netPattern.format(n=n, orig=orig)
-        refRenamer = lambda n, orig: self.refPattern.format(n=n, orig=orig)
 
         for i, (filename, area, tolerance, variants) in enumerate(placements):
             angle, bbox, margin = variants[1 if best_rotates[i] else 0]
             # Rotate about the centre of the source area, then shift so that the
             # rotated board's bounding box sits `margin` inside its packed cell.
             center = getOriginCoord(Origin.Center, area)
+            # Renamed references (e.g. B{n}-{orig}) keep their original text on silk.
+            originals = {}
             panel.appendBoard(
                 filename=filename,
                 destination=KiPoint(
@@ -743,11 +765,13 @@ class Plugin(LayoutPlugin):
                 sourceArea=area,
                 tolerance=tolerance,
                 netRenamer=netRenamer,
-                refRenamer=refRenamer,
+                refRenamer=recording_renamer(self.refPattern, originals),
                 rotationAngle=angle,
                 inheritDrc=False,
                 bakeText=True,
+                bakeRef=False,
             )
+            keep_reference_text(panel.board, originals)
 
         # List the packed boards in the panel's title block instead of keeping
         # the title and revision of the main board. A panel made only from

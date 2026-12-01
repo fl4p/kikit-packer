@@ -1,8 +1,12 @@
 
 venv/
 .idea/
+.pi-subagents/
 
 __pycache__/
+build/
+dist/
+*.egg-info/
 
 fp-info-cache
 
@@ -17,3 +21,9 @@ fp-info-cache
 venv-ki/bin/
 
 venv-ki/
+
+!kikit_packer/resources/smoke.kicad_pcb
+!tests/fixtures/**/*.kicad_pcb
+!tests/fixtures/**/*.kicad_pro
+!tests/fixtures/**/*.kicad_dru
+!example/safe/*.kicad_pcb
