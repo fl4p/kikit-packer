@@ -1,0 +1,127 @@
+# Plan: one packer for the plugin and the app
+
+Status: proposal, 2026-12-03. Nothing implemented yet.
+
+## Goal
+
+The app (`kikit-packer pack`, the GUI) and the KiKit plugin (`kikit-packer.py`) pack with
+separate code. The plugin has the features; the app has the verified pipeline. Move the
+plugin's packing into `kikit_packer/` so both use the same code, and expose the features in the
+app's project format and GUI.
+
+## What each side has today
+
+| Feature | Plugin (`kikit-packer.py`) | App (`kikit_packer/`) |
+|---|---|---|
+| Free packing (rpack), min. bounding area | yes | yes (`plan_v1`) |
+| Rotation candidates | per group of copies: `prod(qty+1)` | every copy: `2^n`, refused above 2^20 |
+| `pack: row / column / vcut` | yes | no |
+| `center` | yes | no |
+| V-cut check | yes, framing-aware | no; cuts are `none` or `mousebites` only |
+| Per-board `rotate` / `allow_rotation` | any angle | no (legacy `rotate` ignored with a warning) |
+| Panel title from the boards | yes | no |
+| Boards from `kikit:Board` annotations | yes | no; whole board files only |
+| Framing (rails, frame) | from the KiKit command | always `none` |
+| Snapshots, verification, atomic output | no | yes |
+
+Both minimise the panel's bounding area: the plugin maximises density (board area ÷ bounding
+area), and board area does not change with rotation, so the objective is the same. They differ
+only in how ties are broken.
+
+## Constraints found in the app
+
+- **0°/90° is built into the plan format.** `protocol.py` rejects any other
+  `packing_rotation_deg`; `geometry.planned_substrate_bounds`, `verify.py` (expected outline per
+  angle, `expected_inventory["substrates"]["0"|"90"]`), `plugin.py` (`origin` top-left/top-right)
+  and `gui/preview.py` all assume one of the two. 180°/270° needs each of these extended;
+  arbitrary angles would also need verification that compares rotated polygons with rounding.
+- **The project format is strict.** `config.py` rejects unknown keys, so every new key is an
+  explicit format change.
+- The app's board size is `copper_bounds_iu`, the bounding box of everything on the board, so
+  parts sticking out are already included, like the plugin's `rotated_bbox`.
+- Nothing in the app pins exact layouts in tests or reads the title block, so neither blocks
+  this work.
+
+## Steps
+
+### 1. Move the pure packing code into `kikit_packer/packcore.py` (no behaviour change)
+
+Move the functions that need only `rpack` and `numpy`: `rotation_subsets`, `strip_pack`,
+`optimal_pack`, `iter_vcut_conflicts` / `vcut_conflicts` / `vcuts_clear`, `PACK_MODES`,
+`FRAMED_SIDES` and the V-cut tolerances. `kikit-packer.py` imports them (it already imports
+from `kikit_packer.plugin`) and keeps everything that touches `pcbnew` or KiKit: config
+parsing, annotation extraction, `rotated_bbox`, `rotated_outline`, `framing_overlaps`,
+appending, titles.
+
+Tests first: unit tests for `strip_pack` (with and without `center`), `rotation_subsets`,
+`optimal_pack` (modes, groups, `accept` ranks) and `iter_vcut_conflicts` (framed sides, frame
+cuts, offset, protruding extents), written against the current code, then moved with it. The
+existing example-panel test in `tests/integration/test_raw_plugin.py` must stay identical.
+
+### 2. Plan the app's layouts with `optimal_pack`
+
+Replace `plan_v1`'s loop with `optimal_pack`, with one group per board row (its copies are
+interchangeable). That cuts the candidates from `2^n` to `prod(qty+1)`: 1 + 4 copies drop from
+32 to 10, and 20 copies of one board from 2^20 to 21. `candidate_limit` then counts rotation
+subsets. Keep `PackingResult` and the plan format unchanged in this step.
+
+Expected change: existing projects can get a different layout where two layouts tie on area.
+Record that in the changelog.
+
+### 3. Rotation in the app: `rotate` and `allow_rotation`, multiples of 90° only
+
+- Config: `boards[].rotate` (0, 90, 180, 270) and `boards[].allow_rotation`, as in the plugin.
+- Plan: `packing_rotation_deg` and `append.rotation_deg` in {0, 90, 180, 270}; origin chosen
+  per angle.
+- `source_copy_profile`: an expected outline for each angle used.
+- `planned_substrate_bounds`, `verify.py`, `gui/preview.py`: all four angles.
+- Integration test: one board at each angle, verified end to end.
+
+Arbitrary angles stay plugin-only (see decisions).
+
+### 4. Pack modes, `center` and V-cuts in the app
+
+- Config: `panel.pack` (`free`, `row`, `column`, `vcut`), `panel.center`, `cuts.mode: vcuts`.
+- KiKit preset in `plugin_child.py`: `vcuts` cuts when selected.
+- With V-cuts, pass `optimal_pack` the strict check built from `outline_bounds_iu` (cut
+  positions) and `copper_bounds_iu` (protruding parts). The app has no framing, so the framed
+  sides are `(False, False)` and the plugin's fallback for framed panels is not needed.
+- KiKit writes the panel and exits with code 1 when a V-cut crosses a board. The app must treat
+  that as a failed run and not promote the output. Check how `plugin_child.py` handles KiKit's
+  exit code today; nothing there reads it yet.
+- Integration tests: a row with `center`, a V-cut panel that passes, and one that must fail
+  without promoting.
+
+### 5. Panel title in the app
+
+Compute the label for each row in `prepare_run` from the snapshot's title block (text
+variables expanded against its project), put the final title in the plan, set it in
+`SuppliedPlanPlugin`, and have `verify.py` check the saved title against the plan. Config:
+`panel.merge_board_titles`, default `true` as in the plugin.
+
+### 6. GUI
+
+Pack mode (choice), Center (checkbox), V-cuts in the cut-mode choice, Rotate and Allow
+rotation columns in the board table, Merge board titles (checkbox). The preview draws the V-cut
+lines when V-cuts are on.
+
+### 7. Docs and CI
+
+README sections for the new keys; the changelog notes the layout change from step 2. CI already
+runs unit and KiCad integration tests on every push.
+
+## Decisions needed
+
+1. **Rotation in the app:** multiples of 90° only (recommended: covers V-cut panels, keeps
+   verification exact), or any angle like the plugin (needs rounding-tolerant verification).
+2. **Annotations and framing in the app:** later phase (recommended), or in this work. Both need
+   changes to how the app snapshots and verifies sources.
+3. **Project format:** add the new keys as optional keys of `version: 1` (recommended: existing
+   files stay valid; older app versions reject new files with a clear unknown-key error), or
+   start `version: 2`.
+
+## Order and size
+
+Steps 1 and 2 are small and can land on their own: one shared packer, fewer candidates, no new
+options. Steps 3 and 4 are the bulk, mostly in the plan format and verification. Steps 5 and 6
+are small once 3 and 4 are done.
