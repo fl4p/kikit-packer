@@ -27,8 +27,25 @@ jobs:
       - run: python -m build
 
   kicad-integration:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, macOS, ARM64, kicad-10]
+    # GitHub-hosted Apple Silicon runner with KiCad from Homebrew; the
+    # environment is built like installer/install.py builds it: a venv on
+    # KiCad's bundled Python with the hash-locked dependencies.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      KICAD_PYTHON: /Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: /Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3 -m pytest -q tests/integration
+      - name: Install KiCad
+        run: |
+          brew install --cask kicad
+          "$KICAD_PYTHON" -c "import sys, pcbnew; print('KiCad', pcbnew.Version(), 'Python', sys.version.split()[0])"
+      - name: Create the KiCad venv
+        run: |
+          "$KICAD_PYTHON" -m venv --system-site-packages venv-ki
+          for lock in installer/requirements-build-macos-arm64-py39.txt installer/requirements-macos-arm64-py39.txt; do
+            venv-ki/bin/python -m pip install --require-hashes --ignore-installed --no-deps --no-build-isolation -r "$lock"
+          done
+          venv-ki/bin/python -m pip install --no-deps --no-build-isolation -e .
+          venv-ki/bin/python -m pip install "pytest>=7,<9"
+      - run: venv-ki/bin/python -m pytest -q tests/integration
