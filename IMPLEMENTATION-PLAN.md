@@ -289,9 +289,12 @@ used by `appendBoard`. Final plugin-reported coordinates are a separate field af
 translation.
 
 Legacy inputs use a frozen `legacy_optimal_pack` until explicitly saved/migrated; successful
-placements remain byte-for-byte compatible with the baseline algorithm. Version-1 inputs enumerate
-rotation vectors in instance order and compare candidates by integer enclosing area, rotated
-original area, rotation-bit vector (`false < true`), then placement vector. `margin_mm` remains the
+placements remain byte-for-byte compatible with the baseline algorithm. Version-1 inputs use the
+packer shared with the KiKit plugin (`kikit_packer.packcore.optimal_pack`). The copies of one board
+row are interchangeable, so only the number of turned copies per row is enumerated: a row of q
+copies contributes q+1 candidates, not 2^q. Candidates are compared by packing density (equivalent
+to enclosing area, since board area does not change with rotation), then rotated original area
+(within a relative 1e-9), then enumeration order (rows in project order, unrotated first). `margin_mm` remains the
 baseline packing-inflation formula in version 1 and is labelled packing padding, not guaranteed
 pairwise clearance. Empty input and impossible bounds produce structured errors, never empty tuples
 or incidental exceptions.
@@ -442,9 +445,9 @@ mismatch, path escapes, and oversized payloads.
 
 ### 5.4 Packing workload and cancellation
 
-The current exhaustive rotation search remains the first implementation, with no NumPy dependency.
-It runs in a worker process and checks cancellation between candidates. The default interactive
-limit is 20 instances or 1,048,576 rotation candidates, configurable only by a documented CLI
+The rotation search runs in a worker process and checks cancellation between candidates. The
+default interactive limit is 1,048,576 rotation candidates (the product of qty+1 over the rows),
+configurable only by a documented CLI
 `--max-rotation-candidates` override recorded in the manifest. Preview debounces edits by 250 ms.
 Cancellation must be observed within one candidate plus 250 ms of scheduler delay. Phase 0 records
 p50/p95 planning times for 8, 12, 16, and 20 instances; release thresholds are based on those

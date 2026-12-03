@@ -146,3 +146,15 @@ def test_constants():
         "frame": (True, True),
         "tightframe": (True, True),
     }
+
+
+def test_optimal_pack_can_be_cancelled():
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 2
+
+    with pytest.raises(P.PackingCancelled):
+        P.optimal_pack(SIZES, cancelled=cancelled)
+    assert len(calls) == 3

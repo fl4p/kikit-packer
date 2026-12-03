@@ -13,6 +13,7 @@ __all__ = [
     "FRAMED_SIDES",
     "KIKIT_VCUT_TOLERANCE",
     "PACK_MODES",
+    "PackingCancelled",
     "PackingImpossibleError",
     "VCUT_TOLERANCE",
     "iter_vcut_conflicts",
@@ -156,8 +157,12 @@ def vcuts_clear(*args, **kwargs):
 PACK_MODES = ("free", "row", "column", "vcut")
 
 
+class PackingCancelled(Exception):
+    """optimal_pack() was stopped by its `cancelled` callback."""
+
+
 def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_height=None,
-                 mode="free", accept=(), stats=None, center=False):
+                 mode="free", accept=(), stats=None, center=False, cancelled=None):
     """
     sizes[i]: (w, h) of rectangle i in its configured orientation.
     turned_sizes[i]: (w, h) of rectangle i turned by another 90deg, or None if
@@ -175,6 +180,9 @@ def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_heig
     "fits" (layouts that fit) and "rank" (rank of the result, or None); if it
     has "candidates" (a list), every layout that fits is appended to it as
     (turned flags, positions).
+
+    cancelled: optional callable, checked before each rotation candidate; when it
+    returns True, PackingCancelled is raised.
 
     Returns (turned flags, positions); both are empty if nothing fits. Among
     equally dense packings the one that turns the least board area away from
@@ -203,6 +211,8 @@ def optimal_pack(sizes, turned_sizes=None, groups=None, max_width=None, max_heig
     best: list = [None] * len(checks)
     fits = 0
     for turned in rotation_subsets(groups):
+        if cancelled is not None and cancelled():
+            raise PackingCancelled()
         sizes_with_rotations = [
             (turned_sizes[i] if i in turned else sizes[i]) for i in range(len(sizes))
         ]

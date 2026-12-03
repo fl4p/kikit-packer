@@ -138,6 +138,7 @@ def _plan_v1_with_cancellation(
     max_height,
     candidate_limit,
     cancel_event,
+    groups=None,
 ):
     try:
         return plan_v1(
@@ -148,6 +149,7 @@ def _plan_v1_with_cancellation(
             max_height,
             candidate_limit,
             cancelled=None if cancel_event is None else cancel_event.is_set,
+            groups=groups,
         )
     except PlanningError as exc:
         if cancel_event is not None and cancel_event.is_set():
@@ -205,6 +207,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
         source_ids: list[str] = []
         sizes: list[tuple[int, int]] = []
         instance_inputs = []
+        groups: list[list[int]] = []  # per board row: the indices of its copies
         horizontal = round(project.panel.layout.horizontal_spacing_mm * IU_PER_MM)
         vertical = round(project.panel.layout.vertical_spacing_mm * IU_PER_MM)
         for row_index, board in enumerate(project.boards, 1):
@@ -212,6 +215,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             inspection = inspections[source.source_id]
             left, top, right, bottom = inspection.copper_bounds_iu
             margin = round(board.margin_mm * IU_PER_MM)
+            groups.append(list(range(len(sizes), len(sizes) + board.qty)))
             for ordinal in range(1, board.qty + 1):
                 instance_id = f"row-{row_index:04d}/instance-{ordinal:04d}"
                 instance_ids.append(instance_id)
@@ -234,6 +238,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 max_height,
                 candidate_limit,
                 cancel_event,
+                groups,
             )
             rotations = [item.rotated for item in packing.placements]
             positions = [(item.x_iu, item.y_iu) for item in packing.placements]

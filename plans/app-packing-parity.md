@@ -1,6 +1,7 @@
 # Plan: one packer for the plugin and the app
 
-Status: proposal, 2026-12-03. Nothing implemented yet.
+Status: steps 1 and 2 done (2026-12-03); steps 3 to 7 open. Decisions taken: 90° multiples only,
+annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
 

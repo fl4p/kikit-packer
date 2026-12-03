@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from itertools import chain, combinations, product
+from itertools import chain, combinations
+from math import prod
 from typing import Callable
 
 from rpack import PackingImpossibleError, pack, packing_density
 
 from .model import PackingResult, Placement
+from .packcore import PackingCancelled, optimal_pack
 
 
 class PlanningError(RuntimeError):
@@ -83,46 +85,51 @@ def plan_v1(
     max_height: int | None = None,
     candidate_limit: int = 1_048_576,
     cancelled: Callable[[], bool] | None = None,
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> PackingResult:
+    """Pack the instances with the shared packer (kikit_packer.packcore.optimal_pack).
+
+    groups: indices of interchangeable instances (the copies of one board row). Only the number
+    of turned copies in a group matters, so a group of q copies adds q+1 rotation candidates
+    instead of 2^q. Defaults to one group per instance.
+    """
     if not sizes:
         raise PlanningImpossible("at least one board instance is required")
     if len(instance_ids) != len(sizes) or len(source_ids) != len(sizes):
         raise ValueError("instance, source, and size counts must match")
-    candidate_count = 1 << len(sizes)
+    if groups is None:
+        groups = [[i] for i in range(len(sizes))]
+    grouped = [i for group in groups for i in group]
+    if sorted(grouped) != list(range(len(sizes))):
+        raise ValueError("groups must list every instance index exactly once")
+    candidate_count = prod(len(group) + 1 for group in groups)
     if candidate_count > candidate_limit:
         raise PlanningLimitExceeded(
             f"{candidate_count} rotation candidates exceed limit {candidate_limit}"
         )
-    best = None
-    evaluated = 0
-    for bits in product((False, True), repeat=len(sizes)):
-        if cancelled is not None and cancelled():
-            raise PlanningError("planning cancelled")
-        candidate_sizes = [
-            (height, width) if rotated else (width, height)
-            for (width, height), rotated in zip(sizes, bits)
-        ]
-        try:
-            positions = pack(candidate_sizes, max_width=max_width, max_height=max_height)
-        except PackingImpossibleError:
-            continue
-        evaluated += 1
-        width, height = _bounds(candidate_sizes, positions)
-        key = (
-            width * height,
-            sum(w * h for (w, h), rotated in zip(sizes, bits) if rotated),
-            tuple(bits),
-            tuple(value for pos in positions for value in pos),
+    stats: dict = {}
+    try:
+        turned, positions = optimal_pack(
+            list(sizes),
+            groups=[list(group) for group in groups],
+            max_width=max_width,
+            max_height=max_height,
+            stats=stats,
+            cancelled=cancelled,
         )
-        if best is None or key < best[0]:
-            best = (key, bits, candidate_sizes, positions, width, height)
-    if best is None:
+    except PackingCancelled:
+        raise PlanningError("planning cancelled") from None
+    if not positions:
         raise PlanningImpossible("boards do not fit within the requested bounds")
-    _, bits, candidate_sizes, positions, width, height = best
+    candidate_sizes = [
+        (height, width) if rotated else (width, height)
+        for (width, height), rotated in zip(sizes, turned)
+    ]
+    width, height = _bounds(candidate_sizes, positions)
     placements = tuple(
-        Placement(instance_id, source_id, x, y, rotated, size[0], size[1])
+        Placement(instance_id, source_id, x, y, bool(rotated), size[0], size[1])
         for instance_id, source_id, (x, y), rotated, size in zip(
-            instance_ids, source_ids, positions, bits, candidate_sizes
+            instance_ids, source_ids, positions, turned, candidate_sizes
         )
     )
-    return PackingResult(placements, (0, 0, width, height), candidate_count, evaluated)
+    return PackingResult(placements, (0, 0, width, height), candidate_count, stats["fits"])
