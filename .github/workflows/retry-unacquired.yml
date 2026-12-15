@@ -1,0 +1,45 @@
+name: retry jobs GitHub dropped
+
+# Hosted macOS arm64 runners are sometimes short: GitHub then cancels a queued job with "The
+# job was not acquired by Runner of type hosted even after multiple attempts", and the run
+# fails without having tested anything. This re-runs such a run's failed jobs, at most until
+# its third attempt. A run with a real test failure, or one cancelled by hand, is left alone.
+
+on:
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Re-run if every failed job was never given a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          if [ -z "$jobs" ]; then
+            echo "no failed jobs"; exit 0
+          fi
+          for job in $jobs; do
+            messages=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            if ! grep -q "was not acquired by Runner" <<<"$messages"; then
+              echo "job $job failed for another reason; not retrying"
+              exit 0
+            fi
+          done
+          echo "every failed job was dropped for want of a runner; re-running attempt $ATTEMPT"
+          gh run rerun "$RUN_ID" --failed
