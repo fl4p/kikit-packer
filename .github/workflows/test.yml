@@ -27,9 +27,10 @@ jobs:
       - run: python -m build
 
   kicad-integration:
-    # KiCad 10 from the KiCad PPA on Linux, where hosted runners are plentiful. The macOS
-    # install as users get it (KiCad's bundled Python 3.9, hash-locked dependencies) is
-    # checked by macos-install.yml. Same dependency versions as that lock, without hashes.
+    # KiCad 10 from the KiCad PPA on Linux, where hosted runners are plentiful (hosted macOS
+    # runners were often unavailable). The macOS install itself (KiCad's bundled Python 3.9,
+    # hash-locked dependencies) is not run in CI. Same dependency versions as that lock,
+    # without hashes.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

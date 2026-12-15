@@ -148,8 +148,8 @@ lines when V-cuts are on.
 
 README sections for the new keys; the changelog notes the layout change from step 2. CI already
 runs unit and KiCad integration tests on every push (integration on Linux with KiCad 10 from the
-KiCad PPA); the macOS install as users get it is checked weekly (`macos-install.yml`), because
-hosted macOS runners were often unavailable.
+KiCad PPA). The macOS install as users get it is not run in CI: hosted macOS runners were often
+unavailable.
 
 ## Decisions needed
 
