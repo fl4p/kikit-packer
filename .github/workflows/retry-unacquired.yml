@@ -1,13 +1,13 @@
 name: retry jobs GitHub dropped
 
-# Hosted macOS arm64 runners are sometimes short: GitHub then cancels a queued job with "The
+# Hosted runners (macOS arm64 above all) are sometimes short: GitHub then cancels a queued job with "The
 # job was not acquired by Runner of type hosted even after multiple attempts", and the run
 # fails without having tested anything. This re-runs such a run's failed jobs, at most until
 # its third attempt. A run with a real test failure, or one cancelled by hand, is left alone.
 
 on:
   workflow_run:
-    workflows: [test]
+    workflows: [test, macos install]
     types: [completed]
 
 permissions:

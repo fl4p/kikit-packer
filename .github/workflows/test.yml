@@ -27,25 +27,22 @@ jobs:
       - run: python -m build
 
   kicad-integration:
-    # GitHub-hosted Apple Silicon runner with KiCad from Homebrew; the
-    # environment is built like installer/install.py builds it: a venv on
-    # KiCad's bundled Python with the hash-locked dependencies.
-    runs-on: macos-15
+    # KiCad 10 from the KiCad PPA on Linux, where hosted runners are plentiful. The macOS
+    # install as users get it (KiCad's bundled Python 3.9, hash-locked dependencies) is
+    # checked by macos-install.yml. Same dependency versions as that lock, without hashes.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      KICAD_PYTHON: /Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install KiCad
+      - name: Install KiCad 10
         run: |
-          brew install --cask kicad
-          "$KICAD_PYTHON" -c "import sys, pcbnew; print('KiCad', pcbnew.Version(), 'Python', sys.version.split()[0])"
+          sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends kicad xvfb
+          /usr/bin/python3 -c "import sys, pcbnew; print('KiCad', pcbnew.Version(), 'Python', sys.version.split()[0])"
       - name: Create the KiCad venv
         run: |
-          "$KICAD_PYTHON" -m venv --system-site-packages venv-ki
-          for lock in installer/requirements-build-macos-arm64-py39.txt installer/requirements-macos-arm64-py39.txt; do
-            venv-ki/bin/python -m pip install --require-hashes --ignore-installed --no-deps --no-build-isolation -r "$lock"
-          done
-          venv-ki/bin/python -m pip install --no-deps --no-build-isolation -e .
-          venv-ki/bin/python -m pip install "pytest>=7,<9"
-      - run: venv-ki/bin/python -m pytest -q tests/integration
+          /usr/bin/python3 -m venv --system-site-packages venv-ki
+          sed -n 's/^\([A-Za-z0-9_.-]*==[^ ;]*\).*/\1/p' installer/requirements-macos-arm64-py39.txt > constraints.txt
+          venv-ki/bin/python -m pip install -c constraints.txt -e . "pytest>=7,<9"
+      - run: xvfb-run -a venv-ki/bin/python -m pytest -q tests/integration
