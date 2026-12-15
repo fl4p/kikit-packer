@@ -1,7 +1,8 @@
 """Packing and V-cut prediction shared by the KiKit plugin (kikit-packer.py) and the app.
 
 Expected values were recorded from kikit-packer.py before the code moved to
-kikit_packer.packcore, so these tests also pin that the move changed nothing.
+kikit_packer.packcore, so these tests also pin that the move changed nothing. Free (rpack)
+layouts are compared by turned boards and panel size, see layout().
 """
 
 import pytest
@@ -41,28 +42,55 @@ def test_strip_pack_refuses_strip_beyond_limits():
     assert P.strip_pack(SIZES, 0, max_width=60)
 
 
+def layout(sizes, result):
+    """(turned flags, panel size) of an optimal_pack() result, after checking that no two
+    rectangles overlap. Free packing (rpack) may place rectangles differently between
+    rectangle-packer releases (2.0.2 and 2.3.0 do) at the same area, so free layouts are compared
+    by these, not by positions."""
+    turned, positions = result
+    rects = [
+        (x, y, x + (h if t else w), y + (w if t else h))
+        for (w, h), t, (x, y) in zip(sizes, turned, positions)
+    ]
+    for i, a in enumerate(rects):
+        assert min(a) >= 0
+        for b in rects[i + 1:]:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+    return list(turned), (max(r[2] for r in rects), max(r[3] for r in rects))
+
+
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
     [
-        ({}, ([True, True, False], [(0, 25), (30, 0), (0, 0)])),
-        ({"max_width": 45}, ([True, True, False], [(0, 25), (30, 0), (0, 0)])),
+        ({}, ([True, True, False], (40, 35))),
+        ({"max_width": 45}, ([True, True, False], (40, 35))),
+        ({"mode": "vcut"}, ([True, True, False], (40, 35))),
+        ({"turned_sizes": [None, None, None], "groups": []}, ([False, False, False], (40, 40))),
+    ],
+    ids=["free", "max-width", "vcut", "no-rotation"],
+)
+def test_optimal_pack_free(kwargs, expected):
+    assert layout(SIZES, P.optimal_pack(SIZES, **kwargs)) == expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
         ({"mode": "row"}, ([False, True, True], [(0, 0), (10, 0), (20, 0)])),
         ({"mode": "row", "center": True}, ([False, True, True], [(0, 0), (10, 10), (20, 5)])),
         ({"mode": "column"}, ([True, False, False], [(0, 0), (0, 10), (0, 20)])),
-        ({"mode": "vcut"}, ([True, True, False], [(0, 25), (30, 0), (0, 0)])),
-        ({"turned_sizes": [None, None, None], "groups": []}, ([False, False, False], [(0, 0), (10, 25), (10, 0)])),
         ({"max_width": 5}, ((), ())),
     ],
-    ids=["free", "max-width", "row", "row-center", "column", "vcut", "no-rotation", "too-small"],
+    ids=["row", "row-center", "column", "too-small"],
 )
-def test_optimal_pack(kwargs, expected):
+def test_optimal_pack_strips(kwargs, expected):
     assert P.optimal_pack(SIZES, **kwargs) == expected
 
 
 def test_optimal_pack_groups_copies_and_reports_candidates():
     stats = {"candidates": []}
     result = P.optimal_pack([(10, 20), (10, 20)], groups=[[0, 1]], stats=stats)
-    assert result == ([False, False], [(0, 0), (10, 0)])
+    assert layout([(10, 20), (10, 20)], result) == ([False, False], (20, 20))
     # two identical copies: 0, 1 or 2 turned, not 2^2 = 4 candidates
     assert (stats["fits"], stats["rank"], len(stats["candidates"])) == (3, 0, 3)
 
@@ -70,7 +98,7 @@ def test_optimal_pack_groups_copies_and_reports_candidates():
 def test_optimal_pack_takes_first_check_that_passes():
     stats = {}
     result = P.optimal_pack(SIZES, accept=[lambda t, p: False, lambda t, p: True], stats=stats)
-    assert result == ([True, True, False], [(0, 25), (30, 0), (0, 0)])
+    assert layout(SIZES, result) == ([True, True, False], (40, 35))
     assert stats == {"fits": 8, "rank": 1}
 
 
