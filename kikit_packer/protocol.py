@@ -225,6 +225,7 @@ def _validate_project(value: Any) -> None:
         "allow_mixed_thickness": bool,
         "pack": str,
         "center": bool,
+        "merge_board_titles": bool,
         "boards": list,
     })
     from .packcore import PACK_MODES
@@ -384,8 +385,10 @@ def _validate_plan(value: dict[str, Any]) -> None:
             "thickness_iu": int,
             "setup_sha256": str,
             "stackup": dict,
+            "title_block": dict,
             "diagnostics": list,
         })
+        _validate_title_block(inspection["title_block"], "inspection.title_block")
         _hash(inspection["sha256"], "inspection")
         _hash(inspection["setup_sha256"], "setup")
         _validate_stackup(inspection["stackup"], "inspection.stackup")
@@ -477,8 +480,33 @@ def _validate_plan(value: dict[str, Any]) -> None:
                 for ring in [polygon["outline"], *polygon["holes"]]:
                     for point in ring:
                         _vector(point, 2, "substrate point")
+    title = value["title_block"]
+    _require(title, {"merged": bool, "labels": list, "expected": dict})
+    _validate_title_block(title["expected"], "title_block.expected")
+    for label in title["labels"]:
+        if not isinstance(label, dict):
+            raise ProtocolError("title_block label must be an object")
+        _require(label, {
+            "row_id": str,
+            "label": str,
+            "copies": int,
+            "project_sha256": type(label.get("project_sha256")),
+        })
+        _integer(label["copies"], "title_block label copies", 1)
+        if label["project_sha256"] is not None:
+            if type(label["project_sha256"]) is not str:
+                raise ProtocolError("title_block label project_sha256 must be null or a hash")
+            _hash(label["project_sha256"], "title_block label project")
     for diagnostic in value["diagnostics"]:
         _validate_diagnostic(diagnostic)
+
+
+def _validate_title_block(value: Any, label: str) -> None:
+    if not isinstance(value, dict):
+        raise ProtocolError(f"{label} must be an object")
+    _require(value, {"title": str, "revision": str, "company": str, "date": str, "comments": list})
+    if len(value["comments"]) != 9 or any(type(comment) is not str for comment in value["comments"]):
+        raise ProtocolError(f"{label}.comments must be 9 strings")
 
 
 def _validate_polygon_geometry(value: Any, label: str) -> None:
@@ -793,6 +821,7 @@ def validate_envelope(value: dict[str, Any], expected_kind: str) -> None:
             "sources": list,
             "instances": list,
             "packing": dict,
+            "title_block": dict,
             "resolved_settings": dict,
             "diagnostics": list,
         })

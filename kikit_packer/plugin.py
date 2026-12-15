@@ -26,6 +26,7 @@ from .protocol import (
     validate_envelope,
 )
 from .snapshot import verify_snapshots_from_plan
+from .titles import write_title_block
 
 
 def keep_reference_text(board, originals):
@@ -269,6 +270,8 @@ class SuppliedPlanPlugin(LayoutPlugin):
         panel.board.SetPlotOptions(authority_board.GetPlotOptions())
         if plan["authority"]["reference_only"]:
             inherit_reference_authority_rules(panel, authority_board)
+        # KiKit gave the panel the authority's title block; the plan has the one it must have
+        write_title_block(panel.board, plan["title_block"]["expected"])
         instance_records = []
         for instance in plan["instances"]:
             filename = source_paths[instance["source_id"]]

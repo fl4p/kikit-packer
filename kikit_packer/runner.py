@@ -1,3 +1,4 @@
+import json
 import os
 import secrets
 import shutil
@@ -15,6 +16,7 @@ from typing import Any, Optional
 from .artifacts import ArtifactError, manifest_path, promote
 from .command import child_argv
 from .companions import project_authority_profile
+from .diagnostics import Diagnostic, warning
 from .fingerprint import source_copy_profile
 from .geometry import ORIGIN_FOR_ROTATION, rotate_box_in_area
 from .inspect import inspect_board, load_as_saved, validate_authority
@@ -22,6 +24,7 @@ from .manifest import build_manifest
 from .packcore import vcuts_clear
 from .packing import PackingResult, PlanningError, legacy_optimal_pack, plan_v1
 from .protocol import append_event, atomic_write_json, digest, file_sha256
+from .titles import board_label, expand_text_vars, merged_title
 from .snapshot import (
     SnapshotSource,
     snapshot_sources,
@@ -91,6 +94,7 @@ def _project_settings(project) -> dict[str, Any]:
         "allow_mixed_thickness": project.panel.allow_mixed_thickness,
         "pack": project.panel.pack,
         "center": project.panel.center,
+        "merge_board_titles": project.panel.merge_board_titles,
         "boards": [asdict(board) for board in project.boards],
     })
 
@@ -116,6 +120,76 @@ def _snapshot_record(root: Path, source: SnapshotSource, inspection) -> dict[str
         },
         "inspection": _jsonable(asdict(inspection)),
     }
+
+
+def _title_project(source) -> tuple[Optional[Path], Optional[Diagnostic]]:
+    """The project file a board's title is expanded against: the authority's snapshot copy, or
+    the .kicad_pro beside any other board (not snapshotted, since appending ignores it)."""
+    if source.kicad_pro is not None:
+        return None, None  # the caller uses the snapshot
+    companion = source.board.original.with_suffix(".kicad_pro")
+    if not companion.exists():
+        return None, None
+    try:
+        json.loads(companion.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return None, warning(
+            "TITLE_PROJECT_UNREADABLE",
+            f"/sources/{source.source_id}",
+            "the board's project file cannot be read; its title is used without its text variables",
+            project=str(companion),
+            error=str(exc),
+        )
+    return companion, None
+
+
+def _panel_title_block(project, root: Path, by_original, inspections, authority_inspection) -> tuple[dict[str, Any], list[Diagnostic]]:
+    """The title block the saved panel must have: the authority's, inherited by KiKit, with the
+    title listing the packed boards (and no revision) when merge_board_titles is on, as in the
+    KiKit plugin. Each label's text variables are expanded against its board's own project."""
+    expected = dict(authority_inspection.title_block)
+    expected["comments"] = list(expected["comments"])
+    if not project.panel.merge_board_titles:
+        return {"merged": False, "labels": [], "expected": expected}, []
+    diagnostics: list[Diagnostic] = []
+    expanded: dict[str, tuple[str, Optional[str]]] = {}
+    labels = []
+    for row_index, board in enumerate(project.boards, 1):
+        source = by_original[board.board.resolve()]
+        if source.source_id not in expanded:
+            if source.kicad_pro is not None:
+                project_file: Optional[Path] = root / source.kicad_pro.relative
+            else:
+                project_file, problem = _title_project(source)
+                if problem is not None:
+                    diagnostics.append(problem)
+            workdir = root / "titles" / source.source_id
+            stem = source.board.original.stem
+            block = inspections[source.source_id].title_block
+            title, revision = expand_text_vars([block["title"], block["revision"]], project_file, stem, workdir)
+            if "${" in title + revision:
+                diagnostics.append(warning(
+                    "TITLE_VARIABLE_UNRESOLVED",
+                    f"/sources/{source.source_id}",
+                    "the board's title or revision keeps a text variable its project does not define",
+                    title=title,
+                    revision=revision,
+                ))
+            copied = workdir / (stem + ".kicad_pro")
+            expanded[source.source_id] = (
+                board_label(title, revision, stem),
+                file_sha256(copied) if project_file is not None else None,
+            )
+        label, project_sha256 = expanded[source.source_id]
+        labels.append({
+            "row_id": f"row-{row_index:04d}",
+            "label": label,
+            "copies": board.qty,
+            "project_sha256": project_sha256,
+        })
+    expected["title"] = merged_title([(item["label"], item["copies"]) for item in labels])
+    expected["revision"] = ""
+    return {"merged": True, "labels": labels, "expected": expected}, diagnostics
 
 
 def _runtime_versions() -> dict[str, str]:
@@ -349,6 +423,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 "expected_inventory": _inventory_at(copy_profiles[source_id], rotation),
                 "coercions": coercions,
             })
+        title_block, title_diagnostics = _panel_title_block(project, root, by_original, inspections, authority_inspection)
         settings = _project_settings(project)
         sources = [_snapshot_record(root, source, inspections[source.source_id]) for source in snapshots]
         authority = {
@@ -393,6 +468,9 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                     "page",
                     "allow_mixed_layers",
                     "allow_mixed_thickness",
+                    "pack",
+                    "center",
+                    "merge_board_titles",
                 )
             },
             "rows": row_identities,
@@ -412,6 +490,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             "authority": authority,
             "sources": sources,
             "instances": instances,
+            "title_block": title_block,
             "packing": {
                 "max_width_iu": max_width,
                 "max_height_iu": max_height,
@@ -430,6 +509,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 [diagnostic.to_dict() for inspection in inspections.values() for diagnostic in inspection.diagnostics]
                 + [diagnostic.to_dict() for diagnostic in compatibility_diagnostics]
                 + [diagnostic.to_dict() for diagnostic in project.diagnostics]
+                + [diagnostic.to_dict() for diagnostic in title_diagnostics]
             ),
         }
         from .plugin_child import complete_raw_preset

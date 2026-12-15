@@ -289,7 +289,7 @@ def load_project(
     if version != 1:
         _fail("UNSUPPORTED_VERSION", "/version", "only version 1 is supported", version)
     panel_data = _mapping(root.get("panel"), "/panel")
-    _keys(panel_data, {"authority", "output", "max_width_mm", "max_height_mm", "layout", "tabs", "cuts", "post", "page", "allow_mixed_layers", "allow_mixed_thickness", "pack", "center"}, "/panel")
+    _keys(panel_data, {"authority", "output", "max_width_mm", "max_height_mm", "layout", "tabs", "cuts", "post", "page", "allow_mixed_layers", "allow_mixed_thickness", "pack", "center", "merge_board_titles"}, "/panel")
     authority_data = _mapping(panel_data.get("authority"), "/panel/authority")
     _keys(authority_data, {"board", "reference_only"}, "/panel/authority")
     authority_path = _path(authority_data.get("board"), base, "/panel/authority/board", ".kicad_pcb")
@@ -323,6 +323,7 @@ def load_project(
         allow_mixed_thickness=_boolean(panel_data.get("allow_mixed_thickness", False), "/panel/allow_mixed_thickness"),
         pack=pack,
         center=center,
+        merge_board_titles=_boolean(panel_data.get("merge_board_titles", True), "/panel/merge_board_titles"),
     )
     boards = _parse_boards(root.get("boards"), base, "/boards")
     _check_collisions(panel, boards)
@@ -336,7 +337,7 @@ def _load_legacy(
     output_override: Path | None,
     cwd: Path,
 ) -> ProjectConfig:
-    _keys(root, {"boards", "max_width", "max_height", "ignore_layer_count", "ignore_thickness"}, "")
+    _keys(root, {"boards", "max_width", "max_height", "ignore_layer_count", "ignore_thickness", "merge_board_titles"}, "")
     boards = _parse_boards(root.get("boards"), path.parent, "/boards", versioned=False)
     diagnostics = []
     for index, board in enumerate(boards):
@@ -356,6 +357,7 @@ def _load_legacy(
         max_height_mm=_optional_positive(root.get("max_height"), "/max_height"),
         allow_mixed_layers=_boolean(root.get("ignore_layer_count", False), "/ignore_layer_count"),
         allow_mixed_thickness=_boolean(root.get("ignore_thickness", False), "/ignore_thickness"),
+        merge_board_titles=_boolean(root.get("merge_board_titles", True), "/merge_board_titles"),
     )
     _check_collisions(panel, boards)
     return ProjectConfig(0, path, panel, boards, legacy=True, diagnostics=tuple(diagnostics))

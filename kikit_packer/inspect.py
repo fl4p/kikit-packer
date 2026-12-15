@@ -6,6 +6,7 @@ from .diagnostics import Diagnostic, warning
 from .model import BoardInspection
 from .protocol import file_sha256
 from .stackup import parse_setup_digest, parse_stackup
+from .titles import read_title_block
 
 
 def _box_tuple(box) -> tuple[int, int, int, int]:
@@ -99,6 +100,7 @@ def inspect_board(path: Path, source_id: str) -> BoardInspection:
         thickness_iu=board.GetDesignSettings().GetBoardThickness(),
         setup_sha256=_saved_setup_digest(board),
         stackup=stackup,
+        title_block=read_title_block(board),
         diagnostics=tuple(diagnostics),
     )
 

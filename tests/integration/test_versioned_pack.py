@@ -103,6 +103,9 @@ def test_versioned_pack_and_manifest(tmp_path: Path, single: bool):
     manifest = json.loads(manifest_path.read_text())
     assert manifest["kind"] == "kikit-packer.manifest"
     assert len(manifest["instances"]) == (1 if single else 3)
+    import pcbnew
+
+    assert pcbnew.LoadBoard(str(output)).GetTitleBlock().GetTitle() == ("main" if single else "main + 2x long")
     refill_check = manifest["plugin_result"]["refill_area_check"]
     assert refill_check["enabled"] is True
     assert refill_check["status"] == "passed"
@@ -789,10 +792,16 @@ def test_project_digest_binds_quantities_padding_and_limits(tmp_path: Path):
     second_data["boards"][0]["qty"] = 2
     second_data["boards"][0]["margin_mm"] = 3
     second_data["panel"]["max_width_mm"] = 99
+    # each setting that changes the layout or the saved panel changes the digest
+    variants = []
+    for panel in ({"pack": "row"}, {"pack": "row", "center": True}, {"merge_board_titles": False}):
+        variant = project(tmp_path / "first.kicad_pcb")
+        variant["panel"].update(panel)
+        variants.append(variant)
     paths = []
     roots = []
     try:
-        for index, data in enumerate((first_data, output_only_data, second_data)):
+        for index, data in enumerate((first_data, output_only_data, second_data, *variants)):
             path = tmp_path / f"project-{index}.yaml"
             path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
             paths.append(path)
@@ -801,6 +810,8 @@ def test_project_digest_binds_quantities_padding_and_limits(tmp_path: Path):
             data["digest"] = plan["project_digest"]
         assert first_data["digest"] == output_only_data["digest"]
         assert first_data["digest"] != second_data["digest"]
+        digests = [first_data["digest"]] + [variant["digest"] for variant in variants]
+        assert len(set(digests)) == len(digests)
         root, limited_plan, _ = prepare_run(load_project(paths[0]), candidate_limit=1_048_577)
         roots.append(root)
         assert limited_plan["project_digest"] != first_data["digest"]
@@ -1330,3 +1341,63 @@ def test_saved_vcut_on_the_tab_side_of_its_seam_is_rejected(tmp_path: Path):
             line.Move(pcbnew.VECTOR2I(shift, 0))
 
     _assert_saved_mutation_rejected(tmp_path, mirror, match="no V-cut along it", configure=configure)
+
+
+def _titled_boards(pcbnew, directory: Path):
+    """main (the authority, no project) and long (its own project with a text variable)."""
+    main, long = directory / "main.kicad_pcb", directory / "long.kicad_pcb"
+    for source, target, title, revision in (
+        (EXAMPLE / "safe/main.kicad_pcb", main, "Main", "3"),
+        (EXAMPLE / "safe/long.kicad_pcb", long, "${LONG_NAME}", "B"),
+    ):
+        board = pcbnew.LoadBoard(str(source))
+        block = board.GetTitleBlock()
+        block.SetTitle(title)
+        block.SetRevision(revision)
+        if target == main:
+            block.SetCompany("ACME")
+            block.SetComment(0, "keep me")
+        board.SetTitleBlock(block)
+        board.Save(str(target))
+    settings = json.loads((EXAMPLE / "long.kicad_pro").read_text())
+    settings["text_variables"] = {"LONG_NAME": "Long board"}
+    (directory / "long.kicad_pro").write_text(json.dumps(settings))
+    return main, long
+
+
+@pytest.mark.parametrize("merge", [True, False, "broken project"])
+def test_panel_title_lists_the_boards(tmp_path: Path, merge):
+    pcbnew = pytest.importorskip("pcbnew")
+    main, long = _titled_boards(pcbnew, tmp_path)
+    if merge == "broken project":
+        (tmp_path / "long.kicad_pro").write_text("{not json")
+    output = tmp_path / "panel.kicad_pcb"
+    data = project(output)
+    data["panel"]["authority"]["board"] = str(main)
+    data["boards"][0]["board"] = str(main)
+    data["boards"][1]["board"] = str(long)
+    if not merge:
+        data["panel"]["merge_board_titles"] = False
+    process = _pack(tmp_path, data)
+    assert process.returncode == 0, process.stderr
+    block = pcbnew.LoadBoard(str(output)).GetTitleBlock()
+    codes = [item["code"] for item in json.loads(Path(str(output) + ".panel.json").read_text())["diagnostics"]]
+    if merge == "broken project":
+        # as in the plugin, the variable stays; the run says why
+        assert (block.GetTitle(), block.GetRevision()) == ("Main-3 + 2x ${LONG_NAME}-B", "")
+        assert {"TITLE_PROJECT_UNREADABLE", "TITLE_VARIABLE_UNRESOLVED"} <= set(codes)
+    elif merge:
+        assert (block.GetTitle(), block.GetRevision()) == ("Main-3 + 2x Long board-B", "")
+        assert not any(code.startswith("TITLE_") for code in codes)
+    else:
+        assert (block.GetTitle(), block.GetRevision()) == ("Main", "3")
+    assert (block.GetCompany(), block.GetComment(0)) == ("ACME", "keep me")
+
+
+def test_saved_title_mutation_is_rejected(tmp_path: Path):
+    def mutate(_pcbnew, board):
+        block = board.GetTitleBlock()
+        block.SetTitle(block.GetTitle() + " (edited)")
+        board.SetTitleBlock(block)
+
+    _assert_saved_mutation_rejected(tmp_path, mutate, match="output title block differs from the plan")

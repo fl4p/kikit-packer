@@ -17,6 +17,7 @@ from .geometry import planned_substrate_bounds, rotate_box_in_area
 from .protocol import file_sha256, load_json, resolve_staging_path, validate_envelope
 from .refill import RefillAreaError, verify_refill_areas
 from .stackup import parse_setup_digest, parse_stackup
+from .titles import board_label, merged_title, read_title_block
 
 
 class VerificationError(RuntimeError):
@@ -471,6 +472,46 @@ def _verify_tab_connectivity(tab_data: dict[str, Any], instance_ids: list[str]) 
     return computed
 
 
+def _verify_title_block(board, plan: dict[str, Any]) -> None:
+    """The saved title block is the authority's (KiKit inherits it), with the title listing the
+    planned board labels and no revision when the plan merges titles."""
+    planned = plan["title_block"]
+    authority_id = plan["authority"]["source_id"]
+    sources = {source["source_id"]: source for source in plan["sources"]}
+    if authority_id not in sources:
+        raise VerificationError("plan has no source for the authority")
+    derived = dict(sources[authority_id]["inspection"]["title_block"])
+    if planned["merged"]:
+        derived["title"] = merged_title([(item["label"], item["copies"]) for item in planned["labels"]])
+        derived["revision"] = ""
+        boards = plan["resolved_settings"]["project"]["boards"]
+        rows = [(f"row-{index:04d}", row["qty"]) for index, row in enumerate(boards, 1)]
+        if [(item["row_id"], item["copies"]) for item in planned["labels"]] != rows:
+            raise VerificationError("planned panel title does not label every board row with its copies")
+        by_path = {str(Path(source["original_path"]).resolve()): source for source in sources.values()}
+        for item, row in zip(planned["labels"], boards):
+            source = by_path.get(str(Path(row["board"]).resolve()))
+            if source is None:
+                raise VerificationError(f"planned panel title names no source for {item['row_id']}")
+            raw = source["inspection"]["title_block"]
+            # a label without text variables follows from the board's own title block alone
+            if "${" not in raw["title"] + raw["revision"]:
+                stem = Path(source["original_path"]).stem
+                if item["label"] != board_label(raw["title"], raw["revision"], stem):
+                    raise VerificationError(f"planned label of {item['row_id']} is not its board's title")
+            project = source["companions"]["kicad_pro"]
+            if project["present"] and item["project_sha256"] != project["sha256"]:
+                raise VerificationError(f"planned label of {item['row_id']} used another project than the snapshot")
+    elif planned["labels"]:
+        raise VerificationError("planned panel title has labels but does not merge them")
+    if planned["merged"] != plan["resolved_settings"]["project"]["merge_board_titles"]:
+        raise VerificationError("planned panel title disagrees with merge_board_titles")
+    if planned["expected"] != derived:
+        raise VerificationError("planned panel title block does not follow from the authority and the board labels")
+    if read_title_block(board) != planned["expected"]:
+        raise VerificationError("output title block differs from the plan")
+
+
 def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any]:
     result_path = resolve_staging_path(root, contract["plugin_result_path"])
     result = load_json(result_path)
@@ -544,6 +585,7 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
     output_stackup = parse_stackup(output)
     if expected_stackup.get("verified") and output_stackup.get("descriptor") != expected_stackup.get("descriptor"):
         raise VerificationError("output explicit stackup differs from authority")
+    _verify_title_block(board, plan)
     expected_count = len(plan["instances"])
     actual_instances = result.get("instances", [])
     if [item.get("instance_id") for item in actual_instances] != [item["instance_id"] for item in plan["instances"]]:

@@ -150,3 +150,22 @@ def test_pack_mode_center_and_vcuts_reject_bad_values(tmp_path: Path, cuts, extr
     with pytest.raises(PackerError) as caught:
         load_project(_panel(tmp_path, cuts, extra))
     assert caught.value.diagnostic.code == code
+
+
+@pytest.mark.parametrize(("extra", "expected"), [("", True), ("  merge_board_titles: false\n", False)])
+def test_merge_board_titles(tmp_path: Path, extra, expected):
+    panel = load_project(_panel(tmp_path, "  cuts:\n    mode: none\n", extra)).panel
+    assert panel.merge_board_titles is expected
+
+
+def test_merge_board_titles_must_be_a_boolean(tmp_path: Path):
+    with pytest.raises(PackerError) as caught:
+        load_project(_panel(tmp_path, "  cuts:\n    mode: none\n", "  merge_board_titles: 'no'\n"))
+    assert caught.value.diagnostic.code == "INVALID_TYPE"
+
+
+def test_legacy_project_accepts_merge_board_titles(tmp_path: Path):
+    (tmp_path / "main.kicad_pcb").write_text("board")
+    project_file = tmp_path / "legacy.yaml"
+    project_file.write_text("merge_board_titles: false\nboards:\n  - board: main.kicad_pcb\n")
+    assert load_project(project_file).panel.merge_board_titles is False

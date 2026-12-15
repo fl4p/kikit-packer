@@ -37,6 +37,7 @@ def build_manifest(
         "authority": plan.get("authority"),
         "instances": plan.get("instances", []),
         "packing": plan.get("packing", {}),
+        "title_block": plan.get("title_block"),
         "resolved_settings": plan.get("resolved_settings", {}),
         "plugin_result": {
             key: value for key, value in result.items() if key != "parent_verification"

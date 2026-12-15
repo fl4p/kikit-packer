@@ -69,6 +69,7 @@ class PanelConfig:
     allow_mixed_thickness: bool = False
     pack: str = "free"  # version 1: free, row, column or vcut (packcore.PACK_MODES)
     center: bool = False  # version 1: center boards across a row or column
+    merge_board_titles: bool = True  # version 1: title the panel after the packed boards
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ class BoardInspection:
     thickness_iu: int
     setup_sha256: str
     stackup: dict[str, object] | None = None
+    title_block: dict[str, object] | None = None  # as stored, text variables unexpanded
     diagnostics: tuple[Diagnostic, ...] = ()
 
 

@@ -1,6 +1,6 @@
 # Plan: one packer for the plugin and the app
 
-Status: steps 1 and 2 done (2026-12-03), steps 3 and 4 done (2026-12-15); steps 5 to 7 open. Decisions taken: 90° multiples only,
+Status: steps 1 and 2 done (2026-12-03), steps 3 to 5 done (2026-12-15); steps 6 and 7 open. Decisions taken: 90° multiples only,
 annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
@@ -141,7 +141,8 @@ cuts: KiKit moves it `offset_mm` into that board, so a cut the same distance on 
 refused. `offset_mm` must be below 1 mm with V-cuts, because KiKit refuses any V-cut 1 mm or
 more inside a board, the board's own included. With V-cuts, `drill_mm`, `spacing_mm` and
 `prolong_mm` are accepted and unused, as with `none`. Until step 6, the GUI drops `pack`,
-`center`, `rotate` and `allow_rotation` when it saves a project. mu_lna, seed-test-3v3d, the
+`center`, `rotate`, `allow_rotation` (and, since step 5, `merge_board_titles`) when it saves a
+project. mu_lna, seed-test-3v3d, the
 example board, mu-ltz, mppt-2420-hc and adrmu6layer pack two copies with V-cuts in a row and in
 `vcut` mode.
 
@@ -162,6 +163,27 @@ Compute the label for each row in `prepare_run` from the snapshot's title block 
 variables expanded against its project), put the final title in the plan, set it in
 `SuppliedPlanPlugin`, and have `verify.py` check the saved title against the plan. Config:
 `panel.merge_board_titles`, default `true` as in the plugin.
+
+Done. Before this step the app's panel kept the authority's title block, which KiKit copies to
+every panel, and nothing checked it. The app does not snapshot a non-authority board's
+`.kicad_pro`, so for the title only, `prepare_run` copies it into the staging root beside a
+stand-in board with the source's file name and expands the title and revision there with
+`pcbnew.ExpandTextVars`, as the plugin does (one level: a variable whose value holds another
+variable stays partly unexpanded, in both). The plan records each row's label, its copies and
+the hash of the project used, and the expected title block: the authority's, with the merged
+title and an empty revision. `SuppliedPlanPlugin` sets it; verification checks that the plan's
+block follows from the authority's block and the labels, and that the saved block is that one.
+Verification also re-derives each label that uses no text variable from its board's inspected
+title block, and checks that the authority's label used the snapshot's project. A project file
+that cannot be read, or a variable it does not define, keeps the variable in the title as in the
+plugin, with a warning (`TITLE_PROJECT_UNREADABLE`, `TITLE_VARIABLE_UNRESOLVED`). A board
+without a title is listed by its file name (the plugin uses its name in the `.yaml`). The
+manifest records the title block. `project_digest` now also covers `pack`, `center` (left out
+in step 4) and `merge_board_titles`, but not the labels (`${CURRENT_DATE}` would change it daily).
+Legacy list-format projects accept `merge_board_titles` at the top level, as the plugin does.
+Existing projects get a new panel title by default: record that in the changelog. The GUI runs
+and saves through a project it builds itself, which leaves out `merge_board_titles` (like `pack`
+and `center`), so a project set to `false` gets a merged title when run from the GUI until step 6.
 
 ### 6. GUI
 

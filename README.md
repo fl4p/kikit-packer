@@ -122,6 +122,12 @@ The panel can also set:
   with V-cuts).
 - `center`: center the boards across a row or column instead of aligning them at the top or left
   edge (default `false`; not with `pack: free`).
+- `merge_board_titles`: title the panel after the packed boards, as the KiKit plugin does
+  (default `true`). The title lists each board by its own title and revision, joined by `-`, or
+  by its file name if it has no title (`main-3 + 4x long`). Text variables in them are expanded
+  against that board's own project (`.kicad_pro`). The panel's revision is left empty; the rest
+  of the title block (company, date, comments) is the authority's. Set it to `false` to keep the
+  authority's title and revision. Verification checks the saved title block against the plan.
 
 Each board can also set:
 
