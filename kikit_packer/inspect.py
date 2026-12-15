@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+import tempfile
 from pathlib import Path
 
 from .diagnostics import Diagnostic, warning
@@ -9,6 +10,15 @@ from .stackup import parse_setup_digest, parse_stackup
 
 def _box_tuple(box) -> tuple[int, int, int, int]:
     return (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
+
+
+def _saved_setup_digest(board) -> str:
+    """Digest of the board's setup as the running KiCad saves it. A file saved by an older KiCad
+    has other setup keys than the panel KiCad writes now, so its own text cannot be compared."""
+    with tempfile.TemporaryDirectory(prefix="kikit-packer-setup-") as directory:
+        resaved = Path(directory) / "board.kicad_pcb"
+        board.Save(str(resaved))
+        return parse_setup_digest(resaved)
 
 
 def inspect_board(path: Path, source_id: str) -> BoardInspection:
@@ -72,7 +82,7 @@ def inspect_board(path: Path, source_id: str) -> BoardInspection:
         copper_layers=copper_layers,
         copper_layer_count=board.GetCopperLayerCount(),
         thickness_iu=board.GetDesignSettings().GetBoardThickness(),
-        setup_sha256=parse_setup_digest(path),
+        setup_sha256=_saved_setup_digest(board),
         stackup=stackup,
         diagnostics=tuple(diagnostics),
     )

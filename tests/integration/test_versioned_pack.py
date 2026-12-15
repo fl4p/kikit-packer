@@ -339,6 +339,38 @@ def test_plain_graphics_and_cropped_zones_are_verified_at_all_angles(tmp_path: P
     assert process.returncode == 0, process.stderr
 
 
+def test_authority_plot_settings_and_older_setup_keys_are_kept(tmp_path: Path):
+    """An authority with its own plot settings, in a file with a setup key older KiCad versions
+    wrote: the panel gets the plot settings, and the setup check compares like with like."""
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "main.kicad_pcb"
+    board = pcbnew.LoadBoard(str(EXAMPLE / "safe/main.kicad_pcb"))
+    options = board.GetPlotOptions()
+    options.SetOutputDirectory("plots")
+    options.SetDrillMarksType(pcbnew.DRILL_MARKS_NO_DRILL_SHAPE)
+    board.SetPlotOptions(options)
+    board.Save(str(source))
+    text = source.read_text(encoding="utf-8")
+    source.write_text(text.replace("\t(setup\n", "\t(setup\n\t\t(last_trace_width 0.25)\n", 1), encoding="utf-8")
+    output = tmp_path / "plot-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["boards"][0]["board"] = str(source)
+    project_path = tmp_path / "plot.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+    saved = pcbnew.LoadBoard(str(output)).GetPlotOptions()
+    assert saved.GetOutputDirectory() == "plots"
+    assert saved.GetDrillMarksType() == pcbnew.DRILL_MARKS_NO_DRILL_SHAPE
+
+
 def _assert_saved_mutation_rejected(tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb"):
     pcbnew = pytest.importorskip("pcbnew")
     from kikit_packer.config import load_project

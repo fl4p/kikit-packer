@@ -92,9 +92,11 @@ Still open, not about rotation, each its own change:
   can change the segment count of an arc whose centre is off the nm grid, so the saved outline
   differs by up to about the chord error (about 1 um for a 2 mm radius). The check allows 1 nm^2,
   so boards with such arcs are refused (seed-test-3v3d).
-- **Setup digest.** The authority's setup is compared as written in its file; a board saved by an
-  older KiCad never matches the setup KiCad 10 writes (smart-shunt, mu_lna). Compare against the
-  authority as KiCad 10 saves it.
+- ~~**Setup digest.**~~ Fixed: the panel now inherits the authority's plot settings (KiKit left
+  them at KiCad's defaults), and the authority's setup is digested as the running KiCad saves it,
+  so files from older KiCad versions compare fairly. smart-shunt and mu_lna now pass the setup
+  check; they then fail on outline size and on items (via layers, footprint boxes), not yet looked
+  into.
 - KiKit can leave tab stubs that touch one board; verification refuses them.
 
 ### 4. Pack modes, `center` and V-cuts in the app

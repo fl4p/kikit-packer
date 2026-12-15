@@ -263,8 +263,11 @@ class SuppliedPlanPlugin(LayoutPlugin):
         def net_renamer(n, orig):
             return self.netPattern.format(n=n, orig=orig)
 
+        authority_board = pcbnew.LoadBoard(mainInputFile)
+        # KiKit leaves the panel at KiCad's default plot settings; carry the authority's over, since
+        # they decide what the fab outputs contain (and verification compares the whole setup)
+        panel.board.SetPlotOptions(authority_board.GetPlotOptions())
         if plan["authority"]["reference_only"]:
-            authority_board = pcbnew.LoadBoard(mainInputFile)
             inherit_reference_authority_rules(panel, authority_board)
         instance_records = []
         for instance in plan["instances"]:
