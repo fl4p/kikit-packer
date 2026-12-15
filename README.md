@@ -109,6 +109,20 @@ acknowledgements; incompatible explicit stackups are rejected.
 `margin_mm` is packing padding retained for compatibility, not a guaranteed pairwise clearance.
 The default cut mode is `none`; mousebite drilling is an explicit choice.
 
+The panel can also set:
+
+- `cuts.mode: vcuts`: V-cuts instead of mouse bites. Only `offset_mm` applies; it moves each cut
+  that far into its own board. A V-cut runs across the whole panel, so the packer keeps only
+  layouts whose cuts miss every other board, including parts that stick out of a board's outline
+  (see [V-cuts](#v-cuts) under the KiKit plugin; the app has no frame, so only edges that face
+  another board are cut). Verification then checks the saved panel: each tab has a V-cut along
+  it, every V-cut separates a tab, and no V-cut runs through a board, however shallow (KiKit's own
+  check ignores cuts up to 1 mm deep).
+- `pack`: the packer, `free` (default), `row`, `column` or `vcut` (tries all three; the default
+  with V-cuts).
+- `center`: center the boards across a row or column instead of aligning them at the top or left
+  edge (default `false`; not with `pack: free`).
+
 Each board can also set:
 
 - `rotate`: turn the board before packing, counter-clockwise like KiCad: `0`, `90`, `180` or `270`

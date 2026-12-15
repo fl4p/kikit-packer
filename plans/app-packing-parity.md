@@ -1,6 +1,6 @@
 # Plan: one packer for the plugin and the app
 
-Status: steps 1 and 2 done (2026-12-03), step 3 done (2026-12-15); steps 4 to 7 open. Decisions taken: 90° multiples only,
+Status: steps 1 and 2 done (2026-12-03), steps 3 and 4 done (2026-12-15); steps 5 to 7 open. Decisions taken: 90° multiples only,
 annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
@@ -130,6 +130,31 @@ Still open, not about rotation, each its own change:
   exit code today; nothing there reads it yet.
 - Integration tests: a row with `center`, a V-cut panel that passes, and one that must fail
   without promoting.
+
+Done. The exit-code concern did not apply to the app: KiKit saves the panel and then raises
+`NonFatalErrors`, which the child does not catch, so the run fails and nothing is promoted
+(tested with the planner's check switched off). KiKit's own check ignores cuts up to 1 mm deep,
+so verification checks the saved V-cuts itself: each line and label must be one KiKit draws,
+each tab seam needs a V-cut along it, every V-cut must separate a tab, and no V-cut may run
+through another board or its protruding parts. Each cut is tied to the board whose seam it
+cuts: KiKit moves it `offset_mm` into that board, so a cut the same distance on the tab side is
+refused. `offset_mm` must be below 1 mm with V-cuts, because KiKit refuses any V-cut 1 mm or
+more inside a board, the board's own included. With V-cuts, `drill_mm`, `spacing_mm` and
+`prolong_mm` are accepted and unused, as with `none`. Until step 6, the GUI drops `pack`,
+`center`, `rotate` and `allow_rotation` when it saves a project. mu_lna, seed-test-3v3d, the
+example board, mu-ltz, mppt-2420-hc and adrmu6layer pack two copies with V-cuts in a row and in
+`vcut` mode.
+
+Found on the way, older than this step and not about V-cuts:
+
+- **smart-shunt, two copies:** the flat-edge tab generator finds no straight outermost edge that
+  faces the neighbour, so the boards get no tab (with any cut mode). Fixed tabs may work.
+- **bms-c1, two copies:** a protocol document exceeds `MAX_DOCUMENT_BYTES` (16 MiB); the plan
+  and result carry every fingerprinted item (8281 per copy).
+- **Fixed tabs in a column** (reported by review, not reproduced here): boards with protruding
+  copper at mixed angles, `tabs: fixed`, `pack: column`, fail with "saved tab material has
+  invalid substrate incidence", with any cut mode. Not yet known whether the panel is bad or the
+  material check too strict.
 
 ### 5. Panel title in the app
 

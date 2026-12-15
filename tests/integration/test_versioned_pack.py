@@ -536,20 +536,23 @@ def test_source_saved_by_older_kicad_is_verified(tmp_path: Path):
 
 
 def _assert_saved_mutation_rejected(
-    tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb", match: str = "geometry or fabrication"
+    tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb", match: str = "geometry or fabrication",
+    configure=None,
 ):
     pcbnew = pytest.importorskip("pcbnew")
     from kikit_packer.config import load_project
     from kikit_packer.plugin_child import run
     from kikit_packer.protocol import atomic_write_json, file_sha256, load_json
     from kikit_packer.runner import prepare_run
-    from kikit_packer.verify import VerificationError, verify_result
+    from kikit_packer.verify import VerificationError, verify_output, verify_result
 
     output = tmp_path / "mutated.kicad_pcb"
     data = project(output, single=True)
     source = str(source_path)
     data["panel"]["authority"]["board"] = source
     data["boards"][0]["board"] = source
+    if configure is not None:
+        configure(data)
     project_path = tmp_path / "mutated.yaml"
     project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
     root = None
@@ -568,6 +571,9 @@ def _assert_saved_mutation_rejected(
             artifact["sha256"] = file_sha256(artifact_path)
             result["refill_area_check"]["input_sha256"][artifact["kind"]] = artifact["sha256"]
         result["refill_area_check"]["board_sha256"] = board_hash
+        # a consistent forgery: the inventory matches the mutated board, so only the check
+        # under test can catch it
+        result["inventories"]["saved_output"] = verify_output(staged)
         atomic_write_json(result_path, result)
         with pytest.raises(VerificationError, match=match):
             verify_result(root, plan, contract)
@@ -1175,3 +1181,152 @@ def test_refill_area_change_blocks_promotion(tmp_path: Path):
     assert "zone fill area changed after refill" in process.stderr
     for path, content in prior_artifacts.items():
         assert path.read_bytes() == content
+
+
+def _vcut_project(output: Path, **panel):
+    data = project(output, single=False)
+    data["panel"]["post"]["verify_refill_areas"] = False
+    data["panel"]["cuts"] = {"mode": "vcuts"}
+    data["panel"]["tabs"] = {"mode": "flat-edge", "width_mm": 2}
+    data["panel"].update(panel)
+    return data
+
+
+def _pack(tmp_path: Path, data) -> subprocess.CompletedProcess:
+    project_path = tmp_path / "project.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    return subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _vcut_lines(pcbnew, board):
+    return [
+        item for item in board.GetDrawings()
+        if item.GetLayer() == pcbnew.Cmts_User and item.GetClass() == "PCB_SHAPE"
+    ]
+
+
+@pytest.mark.parametrize("panel", [
+    {"pack": "row", "center": True, "max_width_mm": 400},
+    {"pack": "column", "max_width_mm": 400},
+    # the default pack mode with V-cuts tries free, row and column; free layouts within 60 mm
+    # all cut through a board, a row does not
+    {"max_width_mm": 1000, "max_height_mm": 60},
+])
+def test_vcut_panel_is_verified(tmp_path: Path, panel):
+    pcbnew = pytest.importorskip("pcbnew")
+    output = tmp_path / "panel.kicad_pcb"
+    process = _pack(tmp_path, _vcut_project(output, **panel))
+    assert process.returncode == 0, process.stderr
+    board = pcbnew.LoadBoard(str(output))
+    # three boards, two tabs, a cut on each side of each tab
+    assert len(_vcut_lines(pcbnew, board)) == 4
+
+
+def test_vcut_panel_without_a_safe_layout_is_refused(tmp_path: Path):
+    pytest.importorskip("pcbnew")
+    output = tmp_path / "panel.kicad_pcb"
+    process = _pack(tmp_path, _vcut_project(output, pack="free", max_width_mm=1000, max_height_mm=60))
+    assert process.returncode == 4, process.stderr
+    assert "V-cuts miss every board" in process.stderr
+    assert not output.exists()
+
+
+def test_vcut_through_a_board_is_not_promoted(tmp_path: Path, monkeypatch):
+    """With the planner's V-cut check switched off, the layout cuts through a board; the run
+    fails (KiKit reports it after saving the staged panel) and nothing reaches the output."""
+    pytest.importorskip("pcbnew")
+    import kikit_packer.runner as runner
+    from kikit_packer.config import load_project
+
+    monkeypatch.setattr(runner, "_vcut_check", lambda *args: (lambda turned, positions: True))
+    output = tmp_path / "panel.kicad_pcb"
+    project_path = tmp_path / "project.yaml"
+    data = _vcut_project(output, pack="free", max_width_mm=1000, max_height_mm=60)
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    with pytest.raises(runner.RunError, match="V-Cut cuts the original PCBs"):
+        runner.execute_run(load_project(project_path), Path(sys.executable))
+    assert not output.exists()
+    assert not list(tmp_path.glob(".panel.kikit-packer-*"))
+
+
+def test_saved_vcut_mutations_are_rejected(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    mm = pcbnew.FromMM(1)
+
+    def configure(data):
+        data["panel"]["cuts"] = {"mode": "vcuts"}
+        data["panel"]["pack"] = "row"
+        data["panel"]["max_width_mm"] = 400
+        data["boards"][0]["qty"] = 2
+
+    def label_of(board, line):
+        return next(
+            item for item in board.GetDrawings()
+            if item.GetLayer() == pcbnew.Cmts_User and item.GetClass() == "PCB_TEXT"
+            and item.GetPosition().x == line.GetStart().x
+        )
+
+    def drop_cut(pcbnew, board):
+        line = _vcut_lines(pcbnew, board)[0]
+        board.Delete(label_of(board, line))
+        board.Delete(line)
+
+    def drop_label(pcbnew, board):
+        board.Delete(label_of(board, _vcut_lines(pcbnew, board)[0]))
+
+    def move_cut(pcbnew, board):
+        line = _vcut_lines(pcbnew, board)[0]
+        shift = pcbnew.VECTOR2I(mm // 2, 0)
+        label_of(board, line).Move(shift)
+        line.Move(shift)
+
+    def add_cut(pcbnew, board):
+        line = _vcut_lines(pcbnew, board)[0]
+        label = label_of(board, line)
+        for item in (line, label):
+            copy = item.Duplicate()
+            copy.Move(pcbnew.VECTOR2I(10 * mm, 0))
+            board.Add(copy)
+
+    for index, (mutate, match) in enumerate((
+        (drop_cut, "no V-cut along it"),
+        (drop_label, "no label"),
+        (move_cut, "no V-cut along it"),
+        (add_cut, "does not separate any tab"),
+    )):
+        case = tmp_path / str(index)
+        case.mkdir()
+        _assert_saved_mutation_rejected(case, mutate, match=match, configure=configure)
+
+
+def test_saved_vcut_on_the_tab_side_of_its_seam_is_rejected(tmp_path: Path):
+    """With an offset, KiKit moves each cut into its own board. A cut the same distance on the
+    other side of the seam lies in the tab and would leave a stub on the board."""
+    pcbnew = pytest.importorskip("pcbnew")
+    mm = pcbnew.FromMM(1)
+
+    def configure(data):
+        data["panel"]["cuts"] = {"mode": "vcuts", "offset_mm": 0.5}
+        data["panel"]["pack"] = "row"
+        data["panel"]["max_width_mm"] = 400
+        data["boards"][0]["qty"] = 2
+
+    def mirror(pcbnew, board):
+        lines = sorted(_vcut_lines(pcbnew, board), key=lambda line: line.GetStart().x)
+        assert len(lines) == 2
+        labels = {
+            item.GetPosition().x: item for item in board.GetDrawings()
+            if item.GetLayer() == pcbnew.Cmts_User and item.GetClass() == "PCB_TEXT"
+        }
+        # left board's cut is 0.5 mm left of its seam, the right board's 0.5 mm right of its own
+        for line, shift in ((lines[0], mm), (lines[1], -mm)):
+            labels[line.GetStart().x].Move(pcbnew.VECTOR2I(shift, 0))
+            line.Move(pcbnew.VECTOR2I(shift, 0))
+
+    _assert_saved_mutation_rejected(tmp_path, mirror, match="no V-cut along it", configure=configure)

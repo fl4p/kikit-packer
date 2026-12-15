@@ -11,6 +11,7 @@ from yaml.constructor import ConstructorError
 from yaml.resolver import BaseResolver
 
 from .diagnostics import PackerError, error, warning
+from .packcore import PACK_MODES
 from .model import (
     AuthorityConfig,
     BoardConfig,
@@ -165,13 +166,19 @@ def _parse_cuts(raw: Any, path: str) -> CutsConfig:
     data = _mapping({} if raw is None else raw, path)
     _keys(data, {"mode", "drill_mm", "spacing_mm", "offset_mm", "prolong_mm"}, path)
     mode = _string(data.get("mode", "none"), path + "/mode")
-    if mode not in {"none", "mousebites"}:
-        _fail("INVALID_CHOICE", path + "/mode", "expected none or mousebites", mode)
+    if mode not in {"none", "mousebites", "vcuts"}:
+        _fail("INVALID_CHOICE", path + "/mode", "expected none, mousebites or vcuts", mode)
+    # drill_mm, spacing_mm and prolong_mm apply to mousebites; with none or vcuts they are
+    # accepted and unused (the GUI writes every field), and only offset_mm moves a V-cut
+    offset_mm = _number(data.get("offset_mm", 0), path + "/offset_mm", minimum=0)
+    if mode == "vcuts" and offset_mm >= 1:
+        # KiKit refuses a V-cut 1 mm or more inside a board, its own included (_validateVCuts)
+        _fail("UNSUPPORTED_SETTING", path + "/offset_mm", "a V-cut offset must be below 1 mm", offset_mm)
     return CutsConfig(
         mode=mode,
         drill_mm=_number(data.get("drill_mm", 0.5), path + "/drill_mm", strictly_positive=True),
         spacing_mm=_number(data.get("spacing_mm", 0.8), path + "/spacing_mm", strictly_positive=True),
-        offset_mm=_number(data.get("offset_mm", 0), path + "/offset_mm", minimum=0),
+        offset_mm=offset_mm,
         prolong_mm=_number(data.get("prolong_mm", 0), path + "/prolong_mm", minimum=0),
     )
 
@@ -282,7 +289,7 @@ def load_project(
     if version != 1:
         _fail("UNSUPPORTED_VERSION", "/version", "only version 1 is supported", version)
     panel_data = _mapping(root.get("panel"), "/panel")
-    _keys(panel_data, {"authority", "output", "max_width_mm", "max_height_mm", "layout", "tabs", "cuts", "post", "page", "allow_mixed_layers", "allow_mixed_thickness"}, "/panel")
+    _keys(panel_data, {"authority", "output", "max_width_mm", "max_height_mm", "layout", "tabs", "cuts", "post", "page", "allow_mixed_layers", "allow_mixed_thickness", "pack", "center"}, "/panel")
     authority_data = _mapping(panel_data.get("authority"), "/panel/authority")
     _keys(authority_data, {"board", "reference_only"}, "/panel/authority")
     authority_path = _path(authority_data.get("board"), base, "/panel/authority/board", ".kicad_pcb")
@@ -294,6 +301,14 @@ def load_project(
     if output_value is not None:
         output_base = cwd if output_override is not None else base
         output = _path(str(output_value), output_base, "/panel/output", ".kicad_pcb")
+    cuts = _parse_cuts(panel_data.get("cuts"), "/panel/cuts")
+    # as in the KiKit plugin: with V-cuts, try all layouts (free, row, column) by default
+    pack = _string(panel_data.get("pack", "vcut" if cuts.mode == "vcuts" else "free"), "/panel/pack")
+    if pack not in PACK_MODES:
+        _fail("INVALID_CHOICE", "/panel/pack", "expected one of " + ", ".join(PACK_MODES), pack)
+    center = _boolean(panel_data.get("center", False), "/panel/center")
+    if center and pack == "free":
+        _fail("IRRELEVANT_SETTING", "/panel/center", "center applies to pack row, column or vcut")
     panel = PanelConfig(
         authority=authority,
         output=output,
@@ -301,11 +316,13 @@ def load_project(
         max_height_mm=_optional_positive(panel_data.get("max_height_mm"), "/panel/max_height_mm"),
         layout=_parse_layout(panel_data.get("layout"), "/panel/layout"),
         tabs=_parse_tabs(panel_data.get("tabs"), "/panel/tabs"),
-        cuts=_parse_cuts(panel_data.get("cuts"), "/panel/cuts"),
+        cuts=cuts,
         post=_parse_post(panel_data.get("post"), "/panel/post"),
         page=_parse_page(panel_data.get("page"), "/panel/page"),
         allow_mixed_layers=_boolean(panel_data.get("allow_mixed_layers", False), "/panel/allow_mixed_layers"),
         allow_mixed_thickness=_boolean(panel_data.get("allow_mixed_thickness", False), "/panel/allow_mixed_thickness"),
+        pack=pack,
+        center=center,
     )
     boards = _parse_boards(root.get("boards"), base, "/boards")
     _check_collisions(panel, boards)

@@ -13,7 +13,7 @@ from .fingerprint import (
     semantic_item,
     translated_profile_items,
 )
-from .geometry import planned_substrate_bounds
+from .geometry import planned_substrate_bounds, rotate_box_in_area
 from .protocol import file_sha256, load_json, resolve_staging_path, validate_envelope
 from .refill import RefillAreaError, verify_refill_areas
 from .stackup import parse_setup_digest, parse_stackup
@@ -89,7 +89,9 @@ def _verify_zone_outlines(expected_items, actual_items, tolerance) -> None:
             unmatched.pop(match)
 
 
-def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], list[Any]]:
+def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], list[Any], list[dict[str, Any]]]:
+    """Returns the connected components, every seam between tab material and a board (the tab
+    cuts), and per tab the two boards it joins with each board's seams (instance id, line)."""
     import pcbnew
     from kikit.substrate import Substrate
     from shapely.ops import unary_union
@@ -125,6 +127,7 @@ def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], li
         raise VerificationError("single-board panel contains unmodeled added substrate material")
     graph_edges = []
     tab_cuts = []
+    tabs = []
     for component in components:
         touched = [
             instance_id
@@ -135,18 +138,21 @@ def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], li
             raise VerificationError("saved tab material has invalid substrate incidence")
         if len(touched) == 2:
             graph_edges.append(sorted(touched))
-            for _, material in instance_material:
+            seams = []
+            for instance_id, material in instance_material:
                 seam = component.boundary.intersection(material.boundary)
                 for geometry in getattr(seam, "geoms", [seam]):
                     if geometry.geom_type == "LineString" and geometry.length > 1:
                         tab_cuts.append(geometry)
+                        seams.append((instance_id, geometry))
+            tabs.append({"instances": sorted(touched), "seams": seams})
     connected = connected_components(
         [instance_id for instance_id, _ in instance_material],
         graph_edges,
     )
     if len(instance_material) > 1 and len(connected) != 1:
         raise VerificationError("saved tab material does not connect every board instance")
-    return connected, tab_cuts
+    return connected, tab_cuts, tabs
 
 
 def _mousebite_candidates(cut, settings, saved_material) -> set[tuple[tuple[int, int], ...]]:
@@ -186,7 +192,130 @@ def _same_holes(actual, expected, tolerance) -> bool:
     return True
 
 
-def _verify_saved_cuts(board, plan, tab_cuts) -> None:
+def _length_setting(value: Any) -> int:
+    """A KiKit preset length ("0.3mm") in KiCad units."""
+    match = re.fullmatch(r"(-?\d+(?:\.\d+)?)mm", str(value))
+    if match is None:
+        raise VerificationError(f"unsupported KiKit V-cut length setting: {value!r}")
+    return int(round(float(match.group(1)) * 1_000_000))
+
+
+def _saved_vcuts(board, plan, tolerance) -> tuple[list[Any], list[int], list[int]]:
+    """The V-cut lines and labels KiKit drew (Panel._renderVCutV/_renderVCutH): per cut, one
+    segment across the panel's substrate box, prolonged at both ends, and one label. Returns
+    their fingerprints and the vertical (x) and horizontal (y) cut positions. Only items that
+    match KiKit's rendering exactly are returned; anything else stays unclassified."""
+    import pcbnew
+    from kikit.substrate import Substrate
+
+    settings = plan["resolved_settings"]["kikit_raw_preset"]["cuts"]
+    if "{" in str(settings["template"]):
+        raise VerificationError("V-cut label templates with variables are not supported")
+    layer = getattr(pcbnew, str(settings["layer"]), None)
+    if not isinstance(layer, int):
+        raise VerificationError("unknown V-cut layer in the run plan")
+    width = _length_setting(settings["linewidth"])
+    text_size = _length_setting(settings["textsize"])
+    text_thickness = _length_setting(settings["textthickness"])
+    end_prolong = _length_setting(settings["endprolongation"])
+    text_prolong = _length_setting(settings["textprolongation"])
+    text_offset = _length_setting(settings["textoffset"])
+    box = Substrate([item for item in board.GetDrawings() if item.GetLayer() == pcbnew.Edge_Cuts]).boundingBox()
+    left, top, right, bottom = box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()
+
+    def near(value, expected) -> bool:
+        return abs(int(value) - int(expected)) <= tolerance
+
+    drawings = [item for item in board.GetDrawings() if item.GetLayer() == layer]
+    vertical, horizontal, found = [], [], []
+    for item in drawings:
+        if item.GetClass() != "PCB_SHAPE" or item.GetShape() != pcbnew.SHAPE_T_SEGMENT or item.GetWidth() != width:
+            continue
+        start, end = item.GetStart(), item.GetEnd()
+        if start.x == end.x and near(start.y, top - text_prolong) and near(end.y, bottom + end_prolong):
+            vertical.append(int(start.x))
+            found.append(item)
+        elif start.y == end.y and near(start.x, left - end_prolong) and near(end.x, right + text_prolong):
+            horizontal.append(int(start.y))
+            found.append(item)
+    labels = [
+        item for item in drawings
+        if item.GetClass() == "PCB_TEXT" and item.GetText() == str(settings["template"])
+        and item.GetTextThickness() == text_thickness
+        and item.GetTextSize().x == text_size and item.GetTextSize().y == text_size
+    ]
+    for axis, cuts in (("x", vertical), ("y", horizontal)):
+        for cut in cuts:
+            if axis == "x":
+                position, angle = (cut, top - text_prolong - text_offset), 90.0
+            else:
+                position, angle = (right + text_prolong + text_offset, cut), 0.0
+            label = next((
+                item for item in labels
+                if near(item.GetPosition().x, position[0]) and near(item.GetPosition().y, position[1])
+                and abs(item.GetTextAngle().AsDegrees() % 360 - angle) < 1e-6
+            ), None)
+            if label is None:
+                raise VerificationError("V-cut line has no label")
+            labels.remove(label)
+            found.append(label)
+    if len(set(vertical)) != len(vertical) or len(set(horizontal)) != len(horizontal):
+        raise VerificationError("V-cut lines are duplicated")
+    return [item_fingerprint(item) for item in found], vertical, horizontal
+
+
+def _verify_vcuts(plan, tabs, vertical, horizontal, page_delta, tolerance) -> None:
+    """Every tab is cut on both sides, so the boards come apart, and no V-cut runs through a
+    board. KiKit cuts each seam between a tab and a board along its parallel offset, moved
+    `offset` into that board (Panel.makeVCuts), so each seam needs a V-cut exactly there. A cut
+    may run inside the board whose seam it cuts (by the offset) and under that board's own
+    protruding parts, but through no other board or its parts."""
+    offset = int(round(float(plan["resolved_settings"]["project"]["cuts"]["offset_mm"]) * 1_000_000))
+    boxes = {}
+    for planned in plan["instances"]:
+        outline = planned_substrate_bounds(planned)
+        x, y = planned["append"]["destination_iu"]
+        cl, ct, cr, cb = rotate_box_in_area(
+            planned["copper_bounds_iu"], planned["source_area_iu"], int(planned["packing_rotation_deg"])
+        )
+        dx, dy = page_delta
+        boxes[planned["instance_id"]] = (
+            [outline[0] + dx, outline[1] + dy, outline[2] + dx, outline[3] + dy],
+            [x + cl + dx, y + ct + dy, x + cr + dx, y + cb + dy],
+        )
+    owners: dict[tuple[str, int], set[str]] = {
+        **{("x", cut): set() for cut in vertical}, **{("y", cut): set() for cut in horizontal}
+    }
+    for tab in tabs:
+        for instance_id in tab["instances"]:
+            seams = [seam for owner, seam in tab["seams"] if owner == instance_id]
+            if not seams:
+                raise VerificationError("a tab has no straight seam with one of its boards; its V-cut cannot be checked")
+            outline = boxes[instance_id][0]
+            for seam in seams:
+                xs, ys = [point[0] for point in seam.coords], [point[1] for point in seam.coords]
+                if max(xs) - min(xs) <= tolerance < max(ys) - min(ys):
+                    axis, coordinate, cuts, centre = "x", (min(xs) + max(xs)) / 2, vertical, (outline[0] + outline[2]) / 2
+                elif max(ys) - min(ys) <= tolerance < max(xs) - min(xs):
+                    axis, coordinate, cuts, centre = "y", (min(ys) + max(ys)) / 2, horizontal, (outline[1] + outline[3]) / 2
+                else:
+                    raise VerificationError("tab seam is neither straight horizontal nor vertical; it cannot be V-cut")
+                expected = coordinate + (offset if centre > coordinate else -offset)  # into this board
+                match = [cut for cut in cuts if abs(cut - expected) <= tolerance]
+                if not match:
+                    raise VerificationError("a tab has no V-cut along it; the boards would not come apart")
+                for cut in match:
+                    owners[(axis, cut)].add(instance_id)
+    for (axis, cut), owned_by in owners.items():
+        if not owned_by:
+            raise VerificationError("V-cut line does not separate any tab")
+        low, high = (0, 2) if axis == "x" else (1, 3)
+        for instance_id, (_outline, extent) in boxes.items():
+            if extent[low] + tolerance < cut < extent[high] - tolerance and instance_id not in owned_by:
+                raise VerificationError("a V-cut runs through a board")
+
+
+def _verify_saved_cuts(board, plan, tab_cuts, vcuts=None, page_delta=(0, 0), tabs=()) -> None:
     tolerance = max(planned["expected_inventory"]["substrate_tolerance_iu"] for planned in plan["instances"])
     import pcbnew
 
@@ -213,9 +342,12 @@ def _verify_saved_cuts(board, plan, tab_cuts) -> None:
         pad = pads[0]
         generated.append(pad)
         groups.setdefault(int(match.group(1)), []).append((int(match.group(2)), pad))
-    if settings["mode"] == "none":
+    if settings["mode"] in ("none", "vcuts"):
         if generated or len(all_npth) != expected_source_npth:
-            raise VerificationError("no-cuts output NPTH inventory differs from transformed sources")
+            raise VerificationError(f"{settings['mode']} output NPTH inventory differs from transformed sources")
+        if settings["mode"] == "vcuts":
+            vertical, horizontal = vcuts if vcuts is not None else ([], [])
+            _verify_vcuts(plan, list(tabs), vertical, horizontal, page_delta, tolerance)
         return
     if settings["mode"] != "mousebites" or not generated:
         raise VerificationError("mousebite output contains no classified generated holes")
@@ -485,6 +617,11 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
         for item in board.GetDrawings()
         if item.GetLayer() == pcbnew.Edge_Cuts
     ]
+    vcuts = None
+    if resolved["project"]["cuts"]["mode"] == "vcuts":
+        vcut_items, vertical, horizontal = _saved_vcuts(board, plan, tolerance)
+        generated_items.extend(vcut_items)
+        vcuts = (vertical, horizontal)
     for footprint in board.GetFootprints():
         if re.fullmatch(r"KiKit_MB_\d+_\d+", footprint.GetReference()):
             generated_items.append(item_fingerprint(footprint))
@@ -502,7 +639,7 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
             "saved output has missing or unclassified geometry or fabrication fields"
         )
     _verify_zone_outlines(expected_items, list(actual_fingerprints.values()), tolerance)
-    saved_components, saved_tab_cuts = _verify_saved_material(board, plan, page_delta)
+    saved_components, saved_tab_cuts, saved_tabs = _verify_saved_material(board, plan, page_delta)
     packing = plan["packing"]
     if packing["max_width_iu"] is not None and panel_bounds.GetWidth() > packing["max_width_iu"]:
         raise VerificationError("saved panel exceeds maximum width")
@@ -522,7 +659,7 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
             raise VerificationError("single-board connectivity result is invalid")
     elif len(saved_components) != 1 or len(saved_components[0]) != expected_count:
         raise VerificationError("tab material does not connect every board instance")
-    _verify_saved_cuts(board, plan, saved_tab_cuts)
+    _verify_saved_cuts(board, plan, saved_tab_cuts, vcuts, page_delta, saved_tabs)
     refill_enabled = plan["resolved_settings"]["project"]["post"]["verify_refill_areas"]
     refill_check = result.get("refill_area_check", {})
     if refill_check.get("enabled") is not refill_enabled:

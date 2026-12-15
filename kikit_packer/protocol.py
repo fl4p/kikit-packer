@@ -223,8 +223,14 @@ def _validate_project(value: Any) -> None:
         "page": dict,
         "allow_mixed_layers": bool,
         "allow_mixed_thickness": bool,
+        "pack": str,
+        "center": bool,
         "boards": list,
     })
+    from .packcore import PACK_MODES
+
+    if value["pack"] not in PACK_MODES:
+        raise ProtocolError("resolved project pack mode is unknown")
     for field in ("max_width_mm", "max_height_mm"):
         if value[field] is not None and type(value[field]) is not str:
             raise ProtocolError(f"resolved project {field} has invalid type")
@@ -240,6 +246,8 @@ def _validate_project(value: Any) -> None:
     _require(value["cuts"], {
         "mode": str, "drill_mm": str, "spacing_mm": str, "offset_mm": str, "prolong_mm": str,
     })
+    if value["cuts"]["mode"] not in {"none", "mousebites", "vcuts"}:
+        raise ProtocolError("resolved project cut mode is unknown")
     _require(value["post"], {
         "mill_radius_mm": str, "origin": str, "refill_zones": bool, "verify_refill_areas": bool,
     })

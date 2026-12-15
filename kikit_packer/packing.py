@@ -87,6 +87,9 @@ def plan_v1(
     cancelled: Callable[[], bool] | None = None,
     groups: Sequence[Sequence[int]] | None = None,
     turned_sizes: Sequence[tuple[int, int] | None] | None = None,
+    mode: str = "free",
+    center: bool = False,
+    accept: Sequence[Callable[[Sequence[bool], Sequence[tuple[int, int]]], bool]] = (),
 ) -> PackingResult:
     """Pack the instances with the shared packer (kikit_packer.packcore.optimal_pack).
 
@@ -96,6 +99,9 @@ def plan_v1(
     groups: indices of interchangeable rotatable instances (the copies of one board row). Only
     the number of turned copies in a group matters, so a group of q copies adds q+1 rotation
     candidates instead of 2^q. Defaults to one group per rotatable instance.
+    mode, center: as packcore.optimal_pack (free, row, column, or vcut for all three).
+    accept: checks a layout must pass (packcore.optimal_pack); the app passes the V-cut check.
+    If layouts fit but none passes, PlanningImpossible says so.
     """
     if not sizes:
         raise PlanningImpossible("at least one board instance is required")
@@ -126,10 +132,18 @@ def plan_v1(
             max_height=max_height,
             stats=stats,
             cancelled=cancelled,
+            mode=mode,
+            center=center,
+            accept=list(accept),
         )
     except PackingCancelled:
         raise PlanningError("planning cancelled") from None
     if not positions:
+        if accept and stats["fits"]:
+            raise PlanningImpossible(
+                "no layout found whose V-cuts miss every board (a V-cut spans the whole panel);"
+                " use mousebites, another pack mode, or relax max_width_mm/max_height_mm"
+            )
         raise PlanningImpossible("boards do not fit within the requested bounds")
     candidate_sizes: list[tuple[int, int]] = []
     for size, turned_size, rotated in zip(sizes, turned_sizes, turned):

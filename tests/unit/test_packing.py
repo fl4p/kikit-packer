@@ -79,3 +79,68 @@ def test_turned_size_may_differ_from_the_swapped_size():
     result = plan_v1(["a"], ["s"], [(30, 10)], turned_sizes=[(12, 28)], max_width=20)
     assert result.placements[0].rotated is True
     assert (result.placements[0].width_iu, result.placements[0].height_iu) == (12, 28)
+
+
+def test_pack_modes_and_center():
+    sizes = [(10, 30), (10, 10)]
+    ids, sources = ["a", "b"], ["s", "s"]
+    fixed = [None, None]
+    row = plan_v1(ids, sources, sizes, turned_sizes=fixed, mode="row", center=True)
+    assert [(p.x_iu, p.y_iu) for p in row.placements] == [(0, 0), (10, 10)]
+    column = plan_v1(ids, sources, sizes, turned_sizes=fixed, mode="column")
+    assert [(p.x_iu, p.y_iu) for p in column.placements] == [(0, 0), (0, 30)]
+
+
+def test_accept_check_that_no_layout_passes_names_the_v_cuts():
+    with pytest.raises(PlanningImpossible, match="V-cuts miss every board"):
+        plan_v1(["a", "b"], ["s", "s"], [(10, 10), (10, 10)], accept=[lambda turned, positions: False])
+    # nothing fits at all: the plain message
+    with pytest.raises(PlanningImpossible, match="do not fit"):
+        plan_v1(["a"], ["s"], [(10, 10)], max_width=5, accept=[lambda turned, positions: False])
+
+
+def test_vcut_check_rejects_a_layout_whose_cut_crosses_a_board():
+    from types import SimpleNamespace
+
+    from kikit_packer.runner import _vcut_check
+
+    def board(width, height):
+        # copper equal to the outline; the source area is 1 mm around the copper
+        return SimpleNamespace(outline_bounds_iu=(0, 0, width, height), copper_bounds_iu=(0, 0, width, height))
+
+    mm = 1_000_000
+    tall, small = board(10 * mm, 20 * mm), board(10 * mm, 8 * mm)
+    inputs = [("a", "s", tall, 0, 1, 1, 0), ("b", "s", small, 0, 1, 2, 0), ("c", "s", small, 0, 2, 2, 0)]
+    check = _vcut_check(inputs, 0)
+    # small boards stacked to the right of the tall one: the cut between them crosses it
+    assert not check([False] * 3, [(0, 0), (12 * mm, 0), (12 * mm, 10 * mm)])
+    # all three in a row: only vertical cuts, between the boards
+    assert check([False] * 3, [(0, 0), (12 * mm, 0), (24 * mm, 0)])
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_planned_board_boxes_match_the_plan_geometry(rotation):
+    """The V-cut check (runner.placed_board_boxes) must place boards where verification expects
+    them (geometry.planned_substrate_bounds), or it checks cuts that KiKit never makes."""
+    from types import SimpleNamespace
+
+    from kikit_packer.geometry import planned_substrate_bounds
+    from kikit_packer.runner import placed_board_boxes
+
+    inspection = SimpleNamespace(
+        outline_bounds_iu=(5_000_000, 7_000_000, 40_000_000, 22_000_000),
+        copper_bounds_iu=(3_000_000, 6_000_000, 41_000_000, 25_000_000),
+    )
+    destination = (12_345, 67_890)
+    outline, extent = placed_board_boxes(inspection, rotation, destination)
+    left, top, right, bottom = inspection.copper_bounds_iu
+    area = [left - 1_000_000, top - 1_000_000, right + 1_000_000, bottom + 1_000_000]
+    planned = {
+        "outline_bounds_iu": list(inspection.outline_bounds_iu),
+        "source_area_iu": area,
+        "packing_rotation_deg": rotation,
+        "append": {"destination_iu": list(destination)},
+    }
+    assert outline == planned_substrate_bounds(planned)
+    assert extent == planned_substrate_bounds({**planned, "outline_bounds_iu": list(inspection.copper_bounds_iu)})
+    assert extent[0] <= outline[0] and extent[1] <= outline[1] and extent[2] >= outline[2] and extent[3] >= outline[3]

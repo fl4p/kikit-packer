@@ -67,6 +67,8 @@ class PanelConfig:
     page: PageConfig = field(default_factory=PageConfig)
     allow_mixed_layers: bool = False
     allow_mixed_thickness: bool = False
+    pack: str = "free"  # version 1: free, row, column or vcut (packcore.PACK_MODES)
+    center: bool = False  # version 1: center boards across a row or column
 
 
 @dataclass(frozen=True)

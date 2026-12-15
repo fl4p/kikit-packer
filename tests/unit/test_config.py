@@ -113,3 +113,40 @@ def test_board_rotation_rejects_other_values(tmp_path: Path, extra):
     project_file.write_text(VALID + extra)
     with pytest.raises(PackerError):
         load_project(project_file)
+
+
+def _panel(tmp_path: Path, cuts: str, extra: str = "") -> Path:
+    (tmp_path / "main.kicad_pcb").write_text("board")
+    project_file = tmp_path / "pack.yaml"
+    project_file.write_text(VALID.replace("  cuts:\n    mode: none\n", cuts + extra))
+    return project_file
+
+
+@pytest.mark.parametrize(
+    ("cuts", "extra", "expected"),
+    [
+        ("  cuts:\n    mode: none\n", "", ("free", False)),
+        ("  cuts:\n    mode: vcuts\n", "", ("vcut", False)),
+        ("  cuts:\n    mode: vcuts\n    offset_mm: 0.2\n", "  pack: row\n  center: true\n", ("row", True)),
+        ("  cuts:\n    mode: mousebites\n", "  pack: column\n", ("column", False)),
+    ],
+)
+def test_pack_mode_and_center(tmp_path: Path, cuts, extra, expected):
+    panel = load_project(_panel(tmp_path, cuts, extra)).panel
+    assert (panel.pack, panel.center) == expected
+
+
+@pytest.mark.parametrize(
+    ("cuts", "extra", "code"),
+    [
+        ("  cuts:\n    mode: none\n", "  pack: grid\n", "INVALID_CHOICE"),
+        ("  cuts:\n    mode: none\n", "  center: true\n", "IRRELEVANT_SETTING"),
+        ("  cuts:\n    mode: vcut\n", "", "INVALID_CHOICE"),
+        ("  cuts:\n    mode: vcuts\n    offset_mm: 1\n", "", "UNSUPPORTED_SETTING"),
+        ("  cuts:\n    mode: none\n", "  center: 1\n", "INVALID_TYPE"),
+    ],
+)
+def test_pack_mode_center_and_vcuts_reject_bad_values(tmp_path: Path, cuts, extra, code):
+    with pytest.raises(PackerError) as caught:
+        load_project(_panel(tmp_path, cuts, extra))
+    assert caught.value.diagnostic.code == code

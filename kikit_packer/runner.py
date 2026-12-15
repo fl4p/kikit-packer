@@ -16,9 +16,10 @@ from .artifacts import ArtifactError, manifest_path, promote
 from .command import child_argv
 from .companions import project_authority_profile
 from .fingerprint import source_copy_profile
-from .geometry import ORIGIN_FOR_ROTATION
+from .geometry import ORIGIN_FOR_ROTATION, rotate_box_in_area
 from .inspect import inspect_board, load_as_saved, validate_authority
 from .manifest import build_manifest
+from .packcore import vcuts_clear
 from .packing import PackingResult, PlanningError, legacy_optimal_pack, plan_v1
 from .protocol import append_event, atomic_write_json, digest, file_sha256
 from .snapshot import (
@@ -88,6 +89,8 @@ def _project_settings(project) -> dict[str, Any]:
         "page": asdict(project.panel.page),
         "allow_mixed_layers": project.panel.allow_mixed_layers,
         "allow_mixed_thickness": project.panel.allow_mixed_thickness,
+        "pack": project.panel.pack,
+        "center": project.panel.center,
         "boards": [asdict(board) for board in project.boards],
     })
 
@@ -141,6 +144,36 @@ def _inventory_at(inventory: dict[str, Any], rotation: int) -> dict[str, Any]:
     }
 
 
+def placed_board_boxes(inspection, rotation: int, destination) -> tuple[list[int], list[int]]:
+    """Where a board lands in the panel: its outline box and its box including parts that stick
+    out of the outline, for a copy placed at `destination` turned by `rotation`. The same
+    placement as the plan's (geometry.planned_substrate_bounds)."""
+    left, top, right, bottom = inspection.copper_bounds_iu
+    area = [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM]
+    x, y = destination
+    boxes = []
+    for bounds in (inspection.outline_bounds_iu, inspection.copper_bounds_iu):
+        x0, y0, x1, y1 = rotate_box_in_area(bounds, area, rotation)
+        boxes.append([x + x0, y + y0, x + x1, y + y1])
+    return boxes[0], boxes[1]
+
+
+def _vcut_check(instance_inputs, offset: int):
+    """The packer's check for a V-cut panel: a V-cut runs across the whole panel, so only a
+    layout whose cut lines miss every other board is accepted (packcore.iter_vcut_conflicts,
+    strict: every edge facing another board is cut). The app has no frame."""
+
+    def check(turned, positions) -> bool:
+        rects, extents = [], []
+        for (*_, inspection, _margin, _ordinal, _row, rotate), flag, position in zip(instance_inputs, turned, positions):
+            outline, extent = placed_board_boxes(inspection, (rotate + (90 if flag else 0)) % 360, position)
+            rects.append(outline)
+            extents.append(extent)
+        return vcuts_clear(rects, (False, False), offset, extents=extents)
+
+    return check
+
+
 def _plan_v1_with_cancellation(
     instance_ids,
     source_ids,
@@ -151,6 +184,9 @@ def _plan_v1_with_cancellation(
     cancel_event,
     groups=None,
     turned_sizes=None,
+    mode="free",
+    center=False,
+    accept=(),
 ):
     try:
         return plan_v1(
@@ -163,6 +199,9 @@ def _plan_v1_with_cancellation(
             cancelled=None if cancel_event is None else cancel_event.is_set,
             groups=groups,
             turned_sizes=turned_sizes,
+            mode=mode,
+            center=center,
+            accept=accept,
         )
     except PlanningError as exc:
         if cancel_event is not None and cancel_event.is_set():
@@ -243,6 +282,9 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             height = max(y + h for (_, h), (_, y) in zip(placed_sizes, positions))
             packing = PackingResult((), (0, 0, width, height), 1 << len(sizes), 1 << len(sizes))
         else:
+            accept = ()
+            if project.panel.cuts.mode == "vcuts":
+                accept = (_vcut_check(instance_inputs, round(project.panel.cuts.offset_mm * IU_PER_MM)),)
             packing = _plan_v1_with_cancellation(
                 instance_ids,
                 source_ids,
@@ -253,6 +295,9 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 cancel_event,
                 groups,
                 turned_sizes,
+                project.panel.pack,
+                project.panel.center,
+                accept,
             )
             turns = [item.rotated for item in packing.placements]
             positions = [(item.x_iu, item.y_iu) for item in packing.placements]
