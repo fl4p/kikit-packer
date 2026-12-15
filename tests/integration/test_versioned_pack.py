@@ -229,6 +229,116 @@ def test_rotated_semantic_rich_board_is_verified_from_saved_output(tmp_path: Pat
     }
 
 
+def add_protruding_copper(pcbnew, board_path: Path, length_mm: float = 4):
+    """A copper line sticking out past the right board edge, like a connector pad: the board's
+    copper bounds, and so its source area, no longer sit centred around the outline."""
+    board = pcbnew.LoadBoard(str(board_path))
+    box = board.GetBoardEdgesBoundingBox()
+    line = pcbnew.PCB_SHAPE(board)
+    line.SetShape(pcbnew.SHAPE_T_SEGMENT)
+    line.SetLayer(pcbnew.F_Cu)
+    line.SetStart(pcbnew.VECTOR2I(box.GetRight() - pcbnew.FromMM(2), box.GetCenter().y))
+    line.SetEnd(pcbnew.VECTOR2I(box.GetRight() + pcbnew.FromMM(length_mm), box.GetCenter().y))
+    line.SetWidth(pcbnew.FromMM(0.15))
+    board.Add(line)
+    board.Save(str(board_path))
+
+
+def test_boards_at_all_four_angles_are_verified(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "rich.kicad_pcb"
+    shutil.copyfile(FIXTURES / "semantic-rich.kicad_pcb", source)
+    add_protruding_copper(pcbnew, source, 1)  # 4 mm: KiKit leaves tab stubs in this layout
+    output = tmp_path / "angles-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["panel"]["max_width_mm"] = 200
+    data["panel"]["tabs"]["mode"] = "fixed"
+    data["boards"] = [
+        {"board": str(source), "qty": 1, "margin_mm": 1, "rotate": angle} for angle in (0, 90, 180, 270)
+    ]
+    project_path = tmp_path / "angles.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+    manifest = json.loads(Path(str(output) + ".panel.json").read_text())
+    instances = manifest["instances"]
+    assert [item["packing_rotation_deg"] for item in instances] == [0, 90, 180, 270]
+    assert [item["append"]["origin"] for item in instances] == ["top-left", "top-right", "bottom-right", "bottom-left"]
+    # each copy's profile holds only the angle it is placed at
+    assert [sorted(item["expected_inventory"]["profiles"]) for item in instances] == [["0"], ["90"], ["180"], ["270"]]
+    assert manifest["verification"]["source_profiles"]["expected_items"] == 4 * 11
+
+
+def add_plain_graphics(pcbnew, board_path: Path):
+    """Items whose unused KiCad fields once broke verification: a plain line, a circle, a filled
+    polygon, and a zone reaching past the board edge (KiKit crops it to the outline)."""
+    board = pcbnew.LoadBoard(str(board_path))
+    box = board.GetBoardEdgesBoundingBox()
+    left, top, mm = box.GetLeft(), box.GetTop(), pcbnew.FromMM(1)
+
+    def point(x, y):
+        return pcbnew.VECTOR2I(left + int(x * mm), top + int(y * mm))
+
+    line = pcbnew.PCB_SHAPE(board)
+    line.SetShape(pcbnew.SHAPE_T_SEGMENT)
+    line.SetStart(point(2, 2))
+    line.SetEnd(point(8, 2))
+    circle = pcbnew.PCB_SHAPE(board)
+    circle.SetShape(pcbnew.SHAPE_T_CIRCLE)
+    circle.SetCenter(point(5, 15))
+    circle.SetEnd(point(6, 15))
+    polygon = pcbnew.PCB_SHAPE(board)
+    polygon.SetShape(pcbnew.SHAPE_T_POLY)
+    polygon.SetPolyPoints([point(10, 14), point(14, 14), point(12, 17)])
+    polygon.SetFilled(True)
+    for shape in (line, circle, polygon):
+        shape.SetLayer(pcbnew.F_SilkS)
+        shape.SetWidth(pcbnew.FromMM(0.15))
+        board.Add(shape)
+    keepout = pcbnew.ZONE(board)
+    keepout.SetIsRuleArea(True)
+    keepout.SetLayer(pcbnew.B_Cu)
+    outline = keepout.Outline()
+    outline.NewOutline()
+    for x, y in ((-3, -3), (8, -3), (8, 6), (-3, 6)):
+        outline.Append(left + int(x * mm), top + int(y * mm))
+    board.Add(keepout)
+    board.Save(str(board_path))
+
+
+def test_plain_graphics_and_cropped_zones_are_verified_at_all_angles(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "plain.kicad_pcb"
+    shutil.copyfile(FIXTURES / "semantic-rich.kicad_pcb", source)
+    add_plain_graphics(pcbnew, source)
+    output = tmp_path / "plain-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["panel"]["max_width_mm"] = 200
+    data["panel"]["tabs"]["mode"] = "fixed"
+    data["panel"]["post"]["verify_refill_areas"] = False
+    data["boards"] = [
+        {"board": str(source), "qty": 1, "margin_mm": 1, "rotate": angle} for angle in (0, 90, 180, 270)
+    ]
+    project_path = tmp_path / "plain.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+
+
 def _assert_saved_mutation_rejected(tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb"):
     pcbnew = pytest.importorskip("pcbnew")
     from kikit_packer.config import load_project
@@ -397,6 +507,10 @@ def test_protocol_rejects_nested_plan_and_result_mutations(tmp_path: Path):
         mutations.append(mutated)
         mutated = copy.deepcopy(plan)
         mutated["resolved_settings"]["project"]["boards"][0]["legacy_rotate"] = True
+        mutations.append(mutated)
+        mutated = copy.deepcopy(plan)
+        # a board fixed at 90deg, but its copy is planned at 0deg
+        mutated["resolved_settings"]["project"]["boards"][0].update(rotate_deg=90, allow_rotation=False)
         mutations.append(mutated)
         mutated = copy.deepcopy(plan)
         mutated["instances"][0]["expected_inventory"]["profiles"]["0"]["items"][0]["unexpected"] = 1
@@ -580,6 +694,7 @@ def test_single_panel_cutout_geometry_is_enforced_after_refill(tmp_path: Path):
     try:
         root, plan, contract = prepare_run(load_project(project_path))
         run(root / "run-contract.json")
+        verify_result(root, plan, contract)  # the unchanged panel passes
         staged = root / contract["staged_output"]
         board = pcbnew.LoadBoard(str(staged))
         center = board.GetBoardEdgesBoundingBox().GetCenter()
@@ -601,7 +716,8 @@ def test_single_panel_cutout_geometry_is_enforced_after_refill(tmp_path: Path):
             artifact_path = root / artifact["path"]
             artifact["sha256"] = file_sha256(artifact_path)
         atomic_write_json(result_path, result)
-        with pytest.raises(VerificationError, match="missing or unclassified geometry"):
+        # the missing cutout is extra board material that no source accounts for
+        with pytest.raises(VerificationError, match="unmodeled added substrate material"):
             verify_result(root, plan, contract)
     finally:
         if root is not None:

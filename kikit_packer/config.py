@@ -204,19 +204,35 @@ def _parse_page(raw: Any, path: str) -> PageConfig:
     return PageConfig(mode)
 
 
-def _parse_boards(raw: Any, base: Path, path: str) -> tuple[BoardConfig, ...]:
+def _parse_rotate(value: Any, path: str) -> int:
+    angle = _number(value, path)
+    if angle % 90 != 0:
+        _fail("UNSUPPORTED_ROTATION", path, "rotate must be a multiple of 90 degrees", value)
+    return int(angle) % 360
+
+
+def _parse_boards(raw: Any, base: Path, path: str, versioned: bool = True) -> tuple[BoardConfig, ...]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or not raw:
         _fail("INVALID_BOARDS", path, "boards must be a non-empty list", raw)
     boards = []
     for index, item in enumerate(raw):
         item_path = path + f"/{index}"
         data = _mapping(item, item_path)
-        _keys(data, {"board", "qty", "margin_mm", "rotate"}, item_path)
+        _keys(data, {"board", "qty", "margin_mm", "rotate"} | ({"allow_rotation"} if versioned else set()), item_path)
+        board = _path(data.get("board"), base, item_path + "/board", ".kicad_pcb")
+        qty = _integer(data.get("qty", 1), item_path + "/qty", positive=True)
+        margin_mm = _number(data.get("margin_mm", 1), item_path + "/margin_mm", minimum=0)
+        if not versioned:
+            boards.append(BoardConfig(
+                board, qty, margin_mm,
+                legacy_rotate=None if "rotate" not in data else _number(data["rotate"], item_path + "/rotate"),
+            ))
+            continue
+        # As in the KiKit plugin: giving `rotate` fixes the angle unless allow_rotation says otherwise.
         boards.append(BoardConfig(
-            board=_path(data.get("board"), base, item_path + "/board", ".kicad_pcb"),
-            qty=_integer(data.get("qty", 1), item_path + "/qty", positive=True),
-            margin_mm=_number(data.get("margin_mm", 1), item_path + "/margin_mm", minimum=0),
-            legacy_rotate=None if "rotate" not in data else _number(data["rotate"], item_path + "/rotate"),
+            board, qty, margin_mm,
+            rotate_deg=_parse_rotate(data.get("rotate", 0), item_path + "/rotate"),
+            allow_rotation=_boolean(data.get("allow_rotation", "rotate" not in data), item_path + "/allow_rotation"),
         ))
     return tuple(boards)
 
@@ -304,7 +320,7 @@ def _load_legacy(
     cwd: Path,
 ) -> ProjectConfig:
     _keys(root, {"boards", "max_width", "max_height", "ignore_layer_count", "ignore_thickness"}, "")
-    boards = _parse_boards(root.get("boards"), path.parent, "/boards")
+    boards = _parse_boards(root.get("boards"), path.parent, "/boards", versioned=False)
     diagnostics = []
     for index, board in enumerate(boards):
         if board.legacy_rotate is not None:

@@ -10,12 +10,13 @@ import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from .artifacts import ArtifactError, manifest_path, promote
 from .command import child_argv
 from .companions import project_authority_profile
 from .fingerprint import source_copy_profile
+from .geometry import ORIGIN_FOR_ROTATION
 from .inspect import inspect_board, validate_authority
 from .manifest import build_manifest
 from .packing import PackingResult, PlanningError, legacy_optimal_pack, plan_v1
@@ -130,6 +131,16 @@ def _runtime_versions() -> dict[str, str]:
     }
 
 
+def _inventory_at(inventory: dict[str, Any], rotation: int) -> dict[str, Any]:
+    """A source's expected inventory with only the profiles for one placement angle."""
+    key = str(rotation)
+    return {
+        **inventory,
+        "profiles": {key: inventory["profiles"][key]},
+        "substrates": {key: inventory["substrates"][key]},
+    }
+
+
 def _plan_v1_with_cancellation(
     instance_ids,
     source_ids,
@@ -139,6 +150,7 @@ def _plan_v1_with_cancellation(
     candidate_limit,
     cancel_event,
     groups=None,
+    turned_sizes=None,
 ):
     try:
         return plan_v1(
@@ -150,6 +162,7 @@ def _plan_v1_with_cancellation(
             candidate_limit,
             cancelled=None if cancel_event is None else cancel_event.is_set,
             groups=groups,
+            turned_sizes=turned_sizes,
         )
     except PlanningError as exc:
         if cancel_event is not None and cancel_event.is_set():
@@ -184,16 +197,6 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             inspections[source.source_id] = inspect_board(root / source.board.relative, source.source_id)
         import pcbnew
 
-        copy_profiles = {}
-        for source in snapshots:
-            inspection = inspections[source.source_id]
-            left, top, right, bottom = inspection.copper_bounds_iu
-            source_board = pcbnew.LoadBoard(str(root / source.board.relative))
-            copy_profiles[source.source_id] = source_copy_profile(
-                source_board,
-                [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM],
-                inspection.outline_bounds_iu,
-            )
         authority_source = by_original[project.panel.authority.board.resolve()]
         authority_inspection = inspections[authority_source.source_id]
         source_inspections = [inspections[by_original[board.board.resolve()].source_id] for board in project.boards]
@@ -205,9 +208,10 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
         )
         instance_ids: list[str] = []
         source_ids: list[str] = []
-        sizes: list[tuple[int, int]] = []
+        sizes: list[tuple[int, int]] = []  # in the configured orientation (`rotate`)
+        turned_sizes: list[Optional[tuple[int, int]]] = []  # turned by another 90deg, None if fixed
         instance_inputs = []
-        groups: list[list[int]] = []  # per board row: the indices of its copies
+        groups: list[list[int]] = []  # per rotatable board row: the indices of its copies
         horizontal = round(project.panel.layout.horizontal_spacing_mm * IU_PER_MM)
         vertical = round(project.panel.layout.vertical_spacing_mm * IU_PER_MM)
         for row_index, board in enumerate(project.boards, 1):
@@ -215,19 +219,30 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             inspection = inspections[source.source_id]
             left, top, right, bottom = inspection.copper_bounds_iu
             margin = round(board.margin_mm * IU_PER_MM)
-            groups.append(list(range(len(sizes), len(sizes) + board.qty)))
+            width, height = right - left + 2 * margin, bottom - top + 2 * margin
+
+            def spaced(rotation, width=width, height=height):
+                # the spacing applies to the panel's axes, so it is added after turning
+                w, h = (height, width) if rotation % 180 else (width, height)
+                return (w + horizontal, h + vertical)
+
+            if board.allow_rotation:
+                groups.append(list(range(len(sizes), len(sizes) + board.qty)))
             for ordinal in range(1, board.qty + 1):
                 instance_id = f"row-{row_index:04d}/instance-{ordinal:04d}"
                 instance_ids.append(instance_id)
                 source_ids.append(source.source_id)
-                sizes.append((right - left + 2 * margin + horizontal, bottom - top + 2 * margin + vertical))
-                instance_inputs.append((instance_id, source.source_id, inspection, margin, ordinal, row_index))
+                sizes.append(spaced(board.rotate_deg))
+                turned_sizes.append(spaced(board.rotate_deg + 90) if board.allow_rotation else None)
+                instance_inputs.append((instance_id, source.source_id, inspection, margin, ordinal, row_index, board.rotate_deg))
         max_width = None if project.panel.max_width_mm is None else round(project.panel.max_width_mm * IU_PER_MM)
         max_height = None if project.panel.max_height_mm is None else round(project.panel.max_height_mm * IU_PER_MM)
         if project.legacy:
-            rotations, positions = legacy_optimal_pack(sizes, max_width, max_height)
-            width = max(x + (sizes[i][1] if rotations[i] else sizes[i][0]) for i, (x, _) in enumerate(positions))
-            height = max(y + (sizes[i][0] if rotations[i] else sizes[i][1]) for i, (_, y) in enumerate(positions))
+            # legacy projects have no rotate/allow_rotation: sizes are unturned, all may turn
+            turns, positions = legacy_optimal_pack(sizes, max_width, max_height)
+            placed_sizes = [(h, w) if turned else (w, h) for (w, h), turned in zip(sizes, turns)]
+            width = max(x + w for (w, _), (x, _) in zip(placed_sizes, positions))
+            height = max(y + h for (_, h), (_, y) in zip(placed_sizes, positions))
             packing = PackingResult((), (0, 0, width, height), 1 << len(sizes), 1 << len(sizes))
         else:
             packing = _plan_v1_with_cancellation(
@@ -239,13 +254,34 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 candidate_limit,
                 cancel_event,
                 groups,
+                turned_sizes,
             )
-            rotations = [item.rotated for item in packing.placements]
+            turns = [item.rotated for item in packing.placements]
             positions = [(item.x_iu, item.y_iu) for item in packing.placements]
-        instances = []
-        for index, (instance_id, source_id, inspection, margin, ordinal, row_index) in enumerate(instance_inputs):
+            placed_sizes = [(item.width_iu, item.height_iu) for item in packing.placements]
+        rotations = [
+            (rotate + (90 if turned else 0)) % 360
+            for (*_, rotate), turned in zip(instance_inputs, turns)
+        ]
+        # what a copy looks like in the panel, for each angle a source is placed at
+        copy_profiles = {}
+        for source in snapshots:
+            used = sorted({rotation for (_, source_id, *_), rotation in zip(instance_inputs, rotations) if source_id == source.source_id})
+            if not used:
+                continue  # a reference-only authority is not placed
+            inspection = inspections[source.source_id]
             left, top, right, bottom = inspection.copper_bounds_iu
-            rotated = bool(rotations[index])
+            source_board = pcbnew.LoadBoard(str(root / source.board.relative))
+            copy_profiles[source.source_id] = source_copy_profile(
+                source_board,
+                [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM],
+                inspection.outline_bounds_iu,
+                used,
+            )
+        instances = []
+        for index, (instance_id, source_id, inspection, margin, ordinal, row_index, _rotate) in enumerate(instance_inputs):
+            left, top, right, bottom = inspection.copper_bounds_iu
+            rotation = rotations[index]
             coercions = []
             if inspection.copper_layers != authority_inspection.copper_layers:
                 coercions.append({"code": "MIXED_LAYER_COUNT", "authority_layers": list(authority_inspection.copper_layers)})
@@ -259,15 +295,15 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 "outline_bounds_iu": list(inspection.outline_bounds_iu),
                 "copper_bounds_iu": list(inspection.copper_bounds_iu),
                 "source_area_iu": [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM],
-                "packing_size_iu": list(sizes[index]),
+                "packing_size_iu": list(placed_sizes[index]),
                 "margin_iu": margin,
-                "packing_rotation_deg": 90 if rotated else 0,
+                "packing_rotation_deg": rotation,
                 "append": {
                     "destination_iu": list(positions[index]),
-                    "origin": "top-right" if rotated else "top-left",
-                    "rotation_deg": 90 if rotated else 0,
+                    "origin": ORIGIN_FOR_ROTATION[rotation],
+                    "rotation_deg": rotation,
                 },
-                "expected_inventory": copy_profiles[source_id],
+                "expected_inventory": _inventory_at(copy_profiles[source_id], rotation),
                 "coercions": coercions,
             })
         settings = _project_settings(project)
@@ -297,6 +333,8 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 "source_id": by_original[board.board.resolve()].source_id,
                 "qty": board.qty,
                 "margin_mm": format(board.margin_mm, ".15g"),
+                "rotate_deg": board.rotate_deg,
+                "allow_rotation": board.allow_rotation,
             }
             for board in project.boards
         ]

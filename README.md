@@ -109,6 +109,17 @@ acknowledgements; incompatible explicit stackups are rejected.
 `margin_mm` is packing padding retained for compatibility, not a guaranteed pairwise clearance.
 The default cut mode is `none`; mousebite drilling is an explicit choice.
 
+Each board can also set:
+
+- `rotate`: turn the board before packing, counter-clockwise like KiCad: `0`, `90`, `180` or `270`
+  (default `0`; `-90` means `270`). Giving `rotate` fixes the board at that angle.
+- `allow_rotation`: let the packer turn the board by another 90° when that packs denser. Default
+  `true`, but `false` for boards that set `rotate`; set it to `true` explicitly to make `rotate`
+  only the preferred angle.
+
+Unlike the KiKit plugin below, the app takes multiples of 90° only, so every board can be verified
+exactly in the saved panel.
+
 ## CLI
 
 Generate and optionally open a panel:

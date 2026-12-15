@@ -56,3 +56,26 @@ def test_groups_must_cover_each_instance_once(groups):
 def test_cancelled_planning_raises_planning_error():
     with pytest.raises(PlanningError, match="cancelled"):
         plan_v1(["a"], ["s"], [(1, 1)], cancelled=lambda: True)
+
+
+def test_fixed_instances_keep_their_orientation():
+    # a wide board fixed at its configured orientation next to a turnable tall one
+    result = plan_v1(["a", "b"], ["s", "t"], [(40, 10), (10, 40)], turned_sizes=[None, (40, 10)], groups=[[1]])
+    assert result.candidate_count == 2
+    assert [p.rotated for p in result.placements] == [False, True]
+    assert result.bounds_iu[2] * result.bounds_iu[3] == 800
+    fixed = plan_v1(["a", "b"], ["s", "t"], [(40, 10), (10, 40)], turned_sizes=[None, None], groups=[])
+    assert fixed.candidate_count == 1
+    assert [p.rotated for p in fixed.placements] == [False, False]
+
+
+def test_groups_may_not_list_fixed_instances():
+    with pytest.raises(ValueError):
+        plan_v1(["a", "b"], ["s", "t"], [(1, 1)] * 2, turned_sizes=[None, (1, 1)], groups=[[0], [1]])
+
+
+def test_turned_size_may_differ_from_the_swapped_size():
+    # spacing is added after turning, so a turned board is not just the swapped size
+    result = plan_v1(["a"], ["s"], [(30, 10)], turned_sizes=[(12, 28)], max_width=20)
+    assert result.placements[0].rotated is True
+    assert (result.placements[0].width_iu, result.placements[0].height_iu) == (12, 28)

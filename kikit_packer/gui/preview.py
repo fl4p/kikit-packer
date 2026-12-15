@@ -37,9 +37,7 @@ def preview_instances(plan: dict[str, Any]) -> list[dict[str, Any]]:
                 ],
             })
         destination_x, destination_y = instance["append"]["destination_iu"]
-        packing_width, packing_height = instance["packing_size_iu"]
-        if rotation == 90:
-            packing_width, packing_height = packing_height, packing_width
+        packing_width, packing_height = instance["packing_size_iu"]  # as placed, after rotation
         outline_left, outline_top, outline_right, outline_bottom = bounds
         output.append({
             "instance_id": instance["instance_id"],

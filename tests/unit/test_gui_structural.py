@@ -126,7 +126,7 @@ def test_preview_uses_transformed_substrate_geometry():
             "outline_bounds_iu": [10, 20, 90, 70],
             "append": {"destination_iu": [1000, 2000]},
             "packing_rotation_deg": 90,
-            "packing_size_iu": [120, 100],
+            "packing_size_iu": [100, 120],
             "expected_inventory": {"substrates": {"90": [{
                 "outline": [[0, 0], [50, 0], [50, 80], [0, 80]],
                 "holes": [[[10, 10], [20, 10], [20, 20], [10, 20]]],
@@ -134,10 +134,11 @@ def test_preview_uses_transformed_substrate_geometry():
         }],
     }
     instances = preview_instances(plan)
-    assert instances[0]["substrate_bounds"] == [1010, 2010, 1060, 2090]
+    # turned 90deg counter-clockwise about the source area's top-right corner, as KiKit does
+    assert instances[0]["substrate_bounds"] == [1020, 2010, 1070, 2090]
     assert instances[0]["packing_bounds"] == [1000, 2000, 1100, 2120]
-    assert instances[0]["polygons"][0]["outline"][0] == [1010, 2010]
-    assert instances[0]["polygons"][0]["holes"][0][0] == [1020, 2020]
+    assert instances[0]["polygons"][0]["outline"][0] == [1020, 2010]
+    assert instances[0]["polygons"][0]["holes"][0][0] == [1030, 2020]
     assert preview_world_bounds(plan, instances) == [0, 0, 1100, 2120]
 
 

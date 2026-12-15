@@ -1,6 +1,6 @@
 # Plan: one packer for the plugin and the app
 
-Status: steps 1 and 2 done (2026-12-03); steps 3 to 7 open. Decisions taken: 90° multiples only,
+Status: steps 1 and 2 done (2026-12-03), step 3 done (2026-12-15); steps 4 to 7 open. Decisions taken: 90° multiples only,
 annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
@@ -79,6 +79,23 @@ Record that in the changelog.
 - Integration test: one board at each angle, verified end to end.
 
 Arbitrary angles stay plugin-only (see decisions).
+
+Done. Found on the way, and fixed with it: main's 90deg placement formula turned the wrong way
+(wrong only for boards whose copper sits off-centre in the outline), and verification refused
+real boards at any angle: KiKit crops zones to the board outline and adjusts keep-upright text
+angles, and KiCad leaves unused fields (polygon start/end, Bezier points and arc angles on other
+shapes) unmoved and rounds turned text boxes differently.
+
+Still open, not about rotation, each its own change:
+
+- **Outline tolerance.** KiKit approximates arcs with 128 segments per circle, and moving a board
+  can change the segment count of an arc whose centre is off the nm grid, so the saved outline
+  differs by up to about the chord error (about 1 um for a 2 mm radius). The check allows 1 nm^2,
+  so boards with such arcs are refused (seed-test-3v3d).
+- **Setup digest.** The authority's setup is compared as written in its file; a board saved by an
+  older KiCad never matches the setup KiCad 10 writes (smart-shunt, mu_lna). Compare against the
+  authority as KiCad 10 saves it.
+- KiKit can leave tab stubs that touch one board; verification refuses them.
 
 ### 4. Pack modes, `center` and V-cuts in the app
 

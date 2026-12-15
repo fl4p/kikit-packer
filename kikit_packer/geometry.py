@@ -29,23 +29,45 @@ def _least_rotation(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return doubled[start : start + length]
 
 
-def planned_substrate_bounds(instance: Mapping[str, Any]) -> list[int]:
-    source_left, source_top, _source_right, source_bottom = instance["source_area_iu"]
-    outline_left, outline_top, outline_right, outline_bottom = instance["outline_bounds_iu"]
-    destination_x, destination_y = instance["append"]["destination_iu"]
-    if instance["packing_rotation_deg"] == 0:
-        return [
-            destination_x + outline_left - source_left,
-            destination_y + outline_top - source_top,
-            destination_x + outline_right - source_left,
-            destination_y + outline_bottom - source_top,
-        ]
+ROTATIONS = (0, 90, 180, 270)
+# KiKit's appendBoard turns the source area about this corner, so the turned area's top-left
+# corner lands on the destination.
+ORIGIN_FOR_ROTATION = {0: "top-left", 90: "top-right", 180: "bottom-right", 270: "bottom-left"}
+
+
+def rotate_in_area(x: int, y: int, area, rotation: int) -> tuple[int, int]:
+    """Point (x, y) of `area` (left, top, right, bottom) after turning the area by `rotation`
+    degrees counter-clockwise on screen (KiCad's sense, y down), relative to the top-left corner
+    of the turned area."""
+    left, top, right, bottom = area
+    if rotation == 0:
+        return x - left, y - top
+    if rotation == 90:
+        return y - top, right - x
+    if rotation == 180:
+        return right - x, bottom - y
+    if rotation == 270:
+        return bottom - y, x - left
+    raise ValueError(f"unsupported rotation: {rotation}")
+
+
+def rotate_box_in_area(box, area, rotation: int) -> list[int]:
+    """Box (left, top, right, bottom) inside `area` after turning, as rotate_in_area()."""
+    corners = [rotate_in_area(x, y, area, rotation) for x in (box[0], box[2]) for y in (box[1], box[3])]
     return [
-        destination_x + source_bottom - outline_bottom,
-        destination_y + outline_left - source_left,
-        destination_x + source_bottom - outline_top,
-        destination_y + outline_right - source_left,
+        min(x for x, _ in corners),
+        min(y for _, y in corners),
+        max(x for x, _ in corners),
+        max(y for _, y in corners),
     ]
+
+
+def planned_substrate_bounds(instance: Mapping[str, Any]) -> list[int]:
+    destination_x, destination_y = instance["append"]["destination_iu"]
+    left, top, right, bottom = rotate_box_in_area(
+        instance["outline_bounds_iu"], instance["source_area_iu"], int(instance["packing_rotation_deg"])
+    )
+    return [destination_x + left, destination_y + top, destination_x + right, destination_y + bottom]
 
 
 def canonical_ring_points(points: Iterable[tuple[int, int]]) -> list[list[int]]:

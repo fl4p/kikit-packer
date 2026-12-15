@@ -84,3 +84,32 @@ def test_yaml_surprise_boolean_is_not_accepted(tmp_path: Path):
     with pytest.raises(PackerError) as caught:
         load_project(project_file)
     assert caught.value.diagnostic.code == "INVALID_TYPE"
+
+
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ("", (0, True)),
+        ("    rotate: 90\n", (90, False)),
+        ("    rotate: -90\n", (270, False)),
+        ("    rotate: 180\n    allow_rotation: true\n", (180, True)),
+        ("    allow_rotation: false\n", (0, False)),
+    ],
+)
+def test_board_rotation(tmp_path: Path, extra, expected):
+    (tmp_path / "main.kicad_pcb").write_text("board")
+    project_file = tmp_path / "pack.yaml"
+    project_file.write_text(VALID + extra)
+    board = load_project(project_file).boards[0]
+    assert (board.rotate_deg, board.allow_rotation, board.legacy_rotate) == (*expected, None)
+
+
+@pytest.mark.parametrize("extra", ["    rotate: 45\n", "    rotate: '90deg'\n", "    allow_rotation: 1\n"])
+def test_board_rotation_rejects_other_values(tmp_path: Path, extra):
+    (tmp_path / "main.kicad_pcb").write_text("board")
+    project_file = tmp_path / "pack.yaml"
+    project_file.write_text(VALID + extra)
+    with pytest.raises(PackerError):
+        load_project(project_file)

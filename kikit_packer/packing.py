@@ -86,22 +86,31 @@ def plan_v1(
     candidate_limit: int = 1_048_576,
     cancelled: Callable[[], bool] | None = None,
     groups: Sequence[Sequence[int]] | None = None,
+    turned_sizes: Sequence[tuple[int, int] | None] | None = None,
 ) -> PackingResult:
     """Pack the instances with the shared packer (kikit_packer.packcore.optimal_pack).
 
-    groups: indices of interchangeable instances (the copies of one board row). Only the number
-    of turned copies in a group matters, so a group of q copies adds q+1 rotation candidates
-    instead of 2^q. Defaults to one group per instance.
+    sizes: (width, height) of each instance in its configured orientation.
+    turned_sizes: (width, height) of each instance turned by another 90deg, or None if the
+    packer must keep its orientation. Defaults to the swapped size for all.
+    groups: indices of interchangeable rotatable instances (the copies of one board row). Only
+    the number of turned copies in a group matters, so a group of q copies adds q+1 rotation
+    candidates instead of 2^q. Defaults to one group per rotatable instance.
     """
     if not sizes:
         raise PlanningImpossible("at least one board instance is required")
     if len(instance_ids) != len(sizes) or len(source_ids) != len(sizes):
         raise ValueError("instance, source, and size counts must match")
+    if turned_sizes is None:
+        turned_sizes = [(height, width) for width, height in sizes]
+    if len(turned_sizes) != len(sizes):
+        raise ValueError("turned size and size counts must match")
+    turnable = [i for i, turned_size in enumerate(turned_sizes) if turned_size is not None]
     if groups is None:
-        groups = [[i] for i in range(len(sizes))]
+        groups = [[i] for i in turnable]
     grouped = [i for group in groups for i in group]
-    if sorted(grouped) != list(range(len(sizes))):
-        raise ValueError("groups must list every instance index exactly once")
+    if sorted(grouped) != turnable:
+        raise ValueError("groups must list every rotatable instance index exactly once")
     candidate_count = prod(len(group) + 1 for group in groups)
     if candidate_count > candidate_limit:
         raise PlanningLimitExceeded(
@@ -111,6 +120,7 @@ def plan_v1(
     try:
         turned, positions = optimal_pack(
             list(sizes),
+            turned_sizes=list(turned_sizes),
             groups=[list(group) for group in groups],
             max_width=max_width,
             max_height=max_height,
@@ -121,10 +131,12 @@ def plan_v1(
         raise PlanningError("planning cancelled") from None
     if not positions:
         raise PlanningImpossible("boards do not fit within the requested bounds")
-    candidate_sizes = [
-        (height, width) if rotated else (width, height)
-        for (width, height), rotated in zip(sizes, turned)
-    ]
+    candidate_sizes: list[tuple[int, int]] = []
+    for size, turned_size, rotated in zip(sizes, turned_sizes, turned):
+        if rotated:
+            assert turned_size is not None
+            size = turned_size
+        candidate_sizes.append(size)
     width, height = _bounds(candidate_sizes, positions)
     placements = tuple(
         Placement(instance_id, source_id, x, y, bool(rotated), size[0], size[1])

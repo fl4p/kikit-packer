@@ -10,6 +10,7 @@ from kikit.units import mm
 from shapely.geometry import LineString
 
 from .fingerprint import fingerprints_by_uuid, inventory_board
+from .geometry import ORIGIN_FOR_ROTATION
 from .kikit_adapter import (
     append_compatibility,
     assert_authority,
@@ -228,6 +229,14 @@ class FlatEdgeTabs(TabsPlugin):
         return cuts
 
 
+_KIKIT_ORIGINS = {
+    "top-left": Origin.TopLeft,
+    "top-right": Origin.TopRight,
+    "bottom-right": Origin.BottomRight,
+    "bottom-left": Origin.BottomLeft,
+}
+
+
 class SuppliedPlanPlugin(LayoutPlugin):
     def _load(self):
         contract_path = Path(self.userArg).resolve()
@@ -264,18 +273,20 @@ class SuppliedPlanPlugin(LayoutPlugin):
             if board is None:
                 raise RuntimeError(f"pcbnew could not load snapshot {filename}")
             append = instance["append"]
-            rotated = int(append["rotation_deg"]) == 90
+            rotation = int(append["rotation_deg"])
+            if append["origin"] != ORIGIN_FOR_ROTATION.get(rotation):
+                raise RuntimeError(f"plan origin {append['origin']} does not match rotation {rotation}")
             before_uuids = set(fingerprints_by_uuid(panel.board))
             originals = {}
             with append_compatibility(panel, board):
                 panel.appendBoard(
                     filename=str(filename),
                     destination=KiPoint(int(append["destination_iu"][0]), int(append["destination_iu"][1])),
-                    origin=Origin.TopRight if rotated else Origin.TopLeft,
+                    origin=_KIKIT_ORIGINS[append["origin"]],
                     sourceArea=box_from_bounds(instance["source_area_iu"]),
                     netRenamer=net_renamer,
                     refRenamer=recording_renamer(self.refPattern, originals),
-                    rotationAngle=cast(Any, self.rotation) + pcbnew.EDA_ANGLE((90 if rotated else 0), pcbnew.DEGREES_T),
+                    rotationAngle=cast(Any, self.rotation) + pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T),
                     inheritDrc=False,
                     bakeText=bool(plan["resolved_settings"]["project"]["layout"]["bake_text"]),
                     bakeRef=False,

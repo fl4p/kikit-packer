@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Callable
 
-from .geometry import canonical_ring_points
+from .geometry import canonical_ring_points, rotate_in_area
 
 PROFILE = "kicad10-kikit181-v2"
 SUPPORTED_CLASSES = {
@@ -89,7 +89,9 @@ _VALUE_METHODS = (
     "GetLineSpacing",
     "GetBorderWidth",
     "IsKnockout",
+    "GetFontName",
 )
+_TEXT_CLASSES = {"PCB_TEXT", "PCB_TEXTBOX", "PCB_FIELD", "FP_TEXT"}
 
 
 def semantic_digest(value: Any) -> str:
@@ -225,7 +227,19 @@ def item_fingerprint(item) -> dict[str, Any]:
         polygon = _call(item, "GetCustomShapeAsPolygon")
         if polygon is not None:
             value["custom_geometry"] = _polyset_geometry(polygon)
+    elif value["class"] in _TEXT_CLASSES and value["class"] != "PCB_TEXTBOX":
+        # a text's box follows from its text, position, size, angle, justification and font, and
+        # KiCad rounds it differently once the text is turned, so it is left out
+        value.pop("bbox", None)
     elif value["class"] in {"PCB_SHAPE", "FP_SHAPE"}:
+        if value.get("shape") != 2:
+            # only arcs have an arc angle; KiCad computes one for other shapes from unused data
+            value.pop("arcangle", None)
+        if value.get("shape") != 5:
+            # only Bézier curves use control points; KiCad leaves them at (0, 0) on other shapes
+            # and does not move them with the item, so they are not part of the geometry
+            value.pop("bezierc1", None)
+            value.pop("bezierc2", None)
         polygon = _call(item, "GetPolyShape")
         if polygon is not None and hasattr(polygon, "OutlineCount"):
             value["polygon_geometry"] = _polyset_geometry(polygon)
@@ -236,6 +250,10 @@ def item_fingerprint(item) -> dict[str, Any]:
             raise FingerprintError(f"unsupported {value['class']} circle geometry")
         if shape == 4 and "polygon_geometry" not in value:
             raise FingerprintError(f"unsupported {value['class']} polygon geometry")
+        if shape == 4:
+            # a polygon is its point list; KiCad does not move its unused start/end
+            value.pop("start", None)
+            value.pop("end", None)
         if shape == 5 and not {"bezierc1", "bezierc2"}.issubset(value):
             raise FingerprintError(f"unsupported {value['class']} Bézier geometry")
     required = {
@@ -268,6 +286,8 @@ def item_fingerprint(item) -> dict[str, Any]:
         },
         "FP_SHAPE": {"shape", "start", "end", "layer", "width"},
     }[item_class]
+    if item_class in {"PCB_SHAPE", "FP_SHAPE"} and value.get("shape") == 4:
+        required = required - {"start", "end"} | {"polygon_geometry"}
     missing = required - set(value)
     if missing:
         raise FingerprintError(f"unsupported {item_class} fingerprint fields: {sorted(missing)}")
@@ -281,6 +301,11 @@ def fingerprints_by_uuid(board) -> dict[str, dict[str, Any]]:
 def semantic_item(fingerprint: Mapping[str, Any]) -> dict[str, Any]:
     value = dict(fingerprint)
     value.pop("filled_geometry", None)
+    # KiCad reports some angles in [0, 360) and others (footprint orientation) in (-180, 180]
+    for field in ("orientationdegrees", "textangle"):
+        angle = value.get(field)
+        if isinstance(angle, (int, float, str)) and not isinstance(angle, bool):
+            value[field] = format(float(angle) % 360 + 0.0, ".15g")
     return value
 
 
@@ -389,6 +414,71 @@ def _rotated_semantics(value: dict[str, Any], rotation: int) -> dict[str, Any]:
     return output
 
 
+def _kept_upright(value: dict[str, Any], rotation: int) -> dict[str, Any]:
+    """KiCad's keep-upright rule for footprint text when the footprint turns by `rotation`
+    (measured on KiCad 10): text that would end at 180deg or more is turned back by 180deg and its
+    justification mirrored, so it reads the same and stays in place. Turning by 0 changes nothing."""
+    angle = value.get("textangle")
+    if rotation % 360 == 0 or angle is None or float(angle) < 180:
+        return value
+    output = dict(value)
+    output["textangle"] = format(float(angle) - 180, ".15g")
+    for field in ("horizjustify", "vertjustify"):
+        if isinstance(output.get(field), int):
+            output[field] = -output[field]
+    return output
+
+
+def _kikit_text_adjustments(footprint) -> tuple[set[str], dict[str, float]]:
+    """What KiKit's appendBoard does to the footprint's texts before turning it.
+
+    It clears keep-upright on the PCB_FIELDs among the reference, the value and the graphical
+    items and changes their angle by (draw angle without the flag - draw angle with it), so they
+    look the same and then turn with the board. Returns the UUIDs of the other texts that keep
+    the flag (KiCad keeps them upright when the footprint turns, see _kept_upright) and the angle
+    change in degrees per cleared field. Asks KiCad for the draw angles, as KiKit does, and puts
+    the flag back afterwards."""
+    import pcbnew
+
+    changes = {}
+    for item in (*footprint.GraphicalItems(), footprint.Value(), footprint.Reference()):
+        if isinstance(item, pcbnew.PCB_FIELD) and item.IsKeepUpright():
+            actual = item.GetDrawRotation().AsDegrees()
+            item.SetKeepUpright(False)
+            try:
+                changes[item_uuid(item)] = item.GetDrawRotation().AsDegrees() - actual
+            finally:
+                item.SetKeepUpright(True)
+    kept = {
+        item_uuid(item)
+        for item in (*footprint.GetFields(), *footprint.GraphicalItems())
+        if item_uuid(item) not in changes and getattr(item, "IsKeepUpright", lambda: False)()
+    }
+    return kept, changes
+
+
+def _cropped_to_board(zone, board):
+    """A copy of the zone cropped to the board outline, as KiKit's appendBoard crops every zone
+    it places (kikit.panelize.cropZoneByPolygon)."""
+    import pcbnew
+    from kikit.panelize import cropZoneByPolygon
+    from kikit.substrate import Substrate
+
+    edges = [item for item in board.GetDrawings() if item.GetLayer() == pcbnew.Edge_Cuts]
+    cropped = pcbnew.ZONE(zone)
+    cropZoneByPolygon(cropped, Substrate(edges).exterior())
+    return cropped
+
+
+def _turned_text(value: dict[str, Any], degrees: float) -> dict[str, Any]:
+    angle = value.get("textangle")
+    if not degrees or angle is None:
+        return value
+    output = dict(value)
+    output["textangle"] = format((float(angle) + degrees) % 360, ".15g")
+    return output
+
+
 def _profile(values: list[dict[str, Any]]) -> dict[str, Any]:
     origin_x, origin_y = _geometry_min(values)
     normalized = [
@@ -402,22 +492,19 @@ def _profile(values: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _substrate_profiles(board, outline_bounds_iu) -> dict[str, list[dict[str, Any]]]:
+def _substrate_profiles(board, outline_bounds_iu, rotations) -> dict[str, list[dict[str, Any]]]:
     import pcbnew
     from kikit.substrate import Substrate
 
     edges = [item for item in board.GetDrawings() if item.GetLayer() == pcbnew.Edge_Cuts]
     material = Substrate(edges).substrates
     geometries = list(getattr(material, "geoms", [material]))
-    left, top, right, _bottom = outline_bounds_iu
     profiles = {}
-    for rotation in (0, 90):
+    for rotation in rotations:
+        def transform(x, y, rotation=rotation):
+            return rotate_in_area(int(round(x)), int(round(y)), outline_bounds_iu, rotation)
+
         polygons = []
-        transform = (
-            (lambda x, y: (int(round(x)) - left, int(round(y)) - top))
-            if rotation == 0
-            else (lambda x, y: (int(round(y)) - top, right - int(round(x))))
-        )
         for geometry in geometries:
             polygons.append({
                 "outline": _canonical_points([transform(x, y) for x, y in list(geometry.exterior.coords)[:-1]]),
@@ -436,10 +523,14 @@ def _is_npth(pad) -> bool:
     return int(pad.GetAttribute()) == int(pcbnew.PAD_ATTRIB_NPTH)
 
 
-def source_copy_profile(board, source_area_iu, outline_bounds_iu) -> dict[str, Any]:
+def source_copy_profile(board, source_area_iu, outline_bounds_iu, rotations=(0, 90)) -> dict[str, Any]:
+    """What a copy of the board looks like in the panel, per rotation in `rotations` (degrees,
+    multiples of 90), relative to the turned outline's top-left corner."""
     import pcbnew
 
     selected = []
+    upright: set[str] = set()  # UUIDs of the texts KiCad keeps upright in the panel
+    text_changes: dict[str, float] = {}  # angle change KiKit makes before turning, per UUID
     npth_count = 0
     for footprint in board.GetFootprints():
         if not _inside(footprint.GetBoundingBox(), source_area_iu):
@@ -448,35 +539,41 @@ def source_copy_profile(board, source_area_iu, outline_bounds_iu) -> dict[str, A
             item for item in footprint.GraphicalItems() if item.GetLayer() != pcbnew.Edge_Cuts
         ]
         selected.extend(items)
+        kept, changes = _kikit_text_adjustments(footprint)
+        upright |= kept
+        text_changes.update(changes)
         npth_count += sum(1 for pad in footprint.Pads() if _is_npth(pad))
     selected.extend(track for track in board.GetTracks() if _inside(track.GetBoundingBox(), source_area_iu))
-    selected.extend(zone for zone in board.Zones() if _intersects(zone.GetBoundingBox(), source_area_iu))
+    selected.extend(
+        _cropped_to_board(zone, board)
+        for zone in board.Zones()
+        if _intersects(zone.GetBoundingBox(), source_area_iu)
+    )
     selected.extend(
         drawing
         for drawing in board.GetDrawings()
         if drawing.GetLayer() != pcbnew.Edge_Cuts and _inside(drawing.GetBoundingBox(), source_area_iu)
     )
-    fingerprints = [item_fingerprint(item) for item in selected]
-    left, top, _right, bottom = outline_bounds_iu
+    fingerprints = [
+        _turned_text(item_fingerprint(item), text_changes.get(item_uuid(item), 0.0)) for item in selected
+    ]
+    keeps_upright = [item_uuid(item) in upright for item in selected]
     profiles = {}
-    for rotation in (0, 90):
-        if rotation == 0:
-            transformed = [
-                _rotated_semantics(_map_geometry(value, lambda x, y: (x - left, y - top)), rotation)
-                for value in fingerprints
-            ]
-        else:
-            transformed = [
-                _rotated_semantics(_map_geometry(value, lambda x, y: (y - top, _right - x)), rotation)
-                for value in fingerprints
-            ]
+    for rotation in rotations:
+        def transform(x, y, rotation=rotation):
+            return rotate_in_area(x, y, outline_bounds_iu, rotation)
+
+        transformed = []
+        for value, kept in zip(fingerprints, keeps_upright):
+            value = _rotated_semantics(_map_geometry(value, transform), rotation)
+            transformed.append(_kept_upright(value, rotation) if kept else value)
         profiles[str(rotation)] = _profile(transformed)
     return {
         "profile": PROFILE,
         "profiles": profiles,
         "selected_count": len(fingerprints),
         "npth_count": npth_count,
-        "substrates": _substrate_profiles(board, outline_bounds_iu),
+        "substrates": _substrate_profiles(board, outline_bounds_iu, rotations),
     }
 
 

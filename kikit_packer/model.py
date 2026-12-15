@@ -74,7 +74,9 @@ class BoardConfig:
     board: Path
     qty: int = 1
     margin_mm: float = 1.0
-    legacy_rotate: float | None = None
+    rotate_deg: int = 0  # version 1: 0, 90, 180 or 270, counter-clockwise like KiCad
+    allow_rotation: bool = True  # version 1: the packer may turn the board by another 90deg
+    legacy_rotate: float | None = None  # legacy list format: accepted and ignored
 
 
 @dataclass(frozen=True)

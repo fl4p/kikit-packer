@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .geometry import ORIGIN_FOR_ROTATION
+
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
@@ -247,8 +249,11 @@ def _validate_project(value: Any) -> None:
             raise ProtocolError("resolved board must be an object")
         _require(board, {
             "board": str, "qty": int, "margin_mm": str,
+            "rotate_deg": int, "allow_rotation": bool,
             "legacy_rotate": type(board.get("legacy_rotate")),
         })
+        if board["rotate_deg"] not in ORIGIN_FOR_ROTATION:
+            raise ProtocolError("resolved board rotate_deg must be 0, 90, 180 or 270")
         if board["legacy_rotate"] is not None and type(board["legacy_rotate"]) is not str:
             raise ProtocolError("resolved board legacy_rotate must be null or a decimal string")
 
@@ -411,8 +416,19 @@ def _validate_plan(value: dict[str, Any]) -> None:
             "rotation_deg": int,
         })
         _vector(instance["append"]["destination_iu"], 2, "instance.append.destination_iu")
-        if instance["packing_rotation_deg"] not in (0, 90) or instance["append"]["rotation_deg"] not in (0, 90):
+        rotation = instance["packing_rotation_deg"]
+        if rotation not in ORIGIN_FOR_ROTATION or instance["append"]["rotation_deg"] != rotation:
             raise ProtocolError("unsupported instance rotation")
+        if instance["append"]["origin"] != ORIGIN_FOR_ROTATION[rotation]:
+            raise ProtocolError("instance append origin does not match its rotation")
+        row = re.fullmatch(r"row-(\d{4})", instance["row_id"])
+        rows = value["resolved_settings"]["project"]["boards"]
+        if row is None or not 1 <= int(row.group(1)) <= len(rows):
+            raise ProtocolError("instance row_id does not name a configured board")
+        board = rows[int(row.group(1)) - 1]
+        allowed = {board["rotate_deg"]} | ({(board["rotate_deg"] + 90) % 360} if board["allow_rotation"] else set())
+        if rotation not in allowed:
+            raise ProtocolError("instance rotation is not allowed by its board's rotate/allow_rotation")
         inventory = instance["expected_inventory"]
         _require(inventory, {
             "profile": str,
@@ -423,7 +439,12 @@ def _validate_plan(value: dict[str, Any]) -> None:
         })
         for count in ("selected_count", "npth_count"):
             _integer(inventory[count], f"expected_inventory.{count}", 0)
-        if set(inventory["profiles"]) != {"0", "90"} or set(inventory["substrates"]) != {"0", "90"}:
+        angles = {str(angle) for angle in ORIGIN_FOR_ROTATION}
+        if (
+            set(inventory["profiles"]) != set(inventory["substrates"])
+            or not set(inventory["profiles"]) <= angles
+            or str(rotation) not in inventory["profiles"]
+        ):
             raise ProtocolError("expected inventory rotations are incomplete")
         for profile in inventory["profiles"].values():
             _require(profile, {
@@ -480,7 +501,8 @@ def _validate_fingerprint(value: Any) -> None:
         raise ProtocolError("semantic fingerprint has unknown fields or class")
     if type(value.get("class")) is not str or type(value.get("layer")) is not int:
         raise ProtocolError("semantic fingerprint class/layer has invalid type")
-    _vector(value.get("bbox"), 4, "semantic fingerprint bbox")
+    if "bbox" in value or value["class"] not in {"PCB_TEXT", "PCB_FIELD", "FP_TEXT"}:
+        _vector(value.get("bbox"), 4, "semantic fingerprint bbox")
     if "layers" in value:
         if not isinstance(value["layers"], list) or any(type(item) is not int for item in value["layers"]):
             raise ProtocolError("semantic fingerprint layers have invalid type")
@@ -511,11 +533,14 @@ def _validate_fingerprint(value: Any) -> None:
         "FP_TEXT": {"text", "position", "layer", "textwidth", "textheight", "textthickness", "textangle", "linespacing", "mirrored", "bold", "italic", "knockout", "horizjustify", "vertjustify"},
         "FP_SHAPE": {"shape", "start", "end", "layer", "width"},
     }[value["class"]]
+    if value.get("class") in {"PCB_SHAPE", "FP_SHAPE"} and value.get("shape") == 4:
+        required = required - {"start", "end"} | {"polygon_geometry"}
     if not required.issubset(value):
         raise ProtocolError("semantic fingerprint is missing required class fields")
     string_fields = {
         "text", "orientationdegrees", "roundrectradiusratio", "chamferrectratio",
         "solderpastemarginratio", "thermalspokeangle", "arcangle", "textangle", "linespacing",
+        "fontname",
     }
     boolean_fields = {
         "locked", "filled", "rulearea", "donotallowvias", "donotallowtracks",
