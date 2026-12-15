@@ -179,7 +179,7 @@ def test_mousebite_position_mutation_is_rejected(tmp_path: Path):
         board = pcbnew.LoadBoard(str(staged))
         footprint = next(fp for fp in board.GetFootprints() if fp.GetReference().startswith("KiKit_MB_"))
         pad = list(footprint.Pads())[0]
-        pad.SetPosition(pad.GetPosition() + pcbnew.VECTOR2I(1, 0))
+        pad.SetPosition(pad.GetPosition() + pcbnew.VECTOR2I(pcbnew.FromMM(0.05), 0))  # beyond the outline tolerance
         board.Save(str(staged))
         result_path = root / contract["plugin_result_path"]
         result = load_json(result_path)
@@ -369,6 +369,66 @@ def test_authority_plot_settings_and_older_setup_keys_are_kept(tmp_path: Path):
     saved = pcbnew.LoadBoard(str(output)).GetPlotOptions()
     assert saved.GetOutputDirectory() == "plots"
     assert saved.GetDrillMarksType() == pcbnew.DRILL_MARKS_NO_DRILL_SHAPE
+
+
+def write_rounded_board(pcbnew, board_path: Path):
+    """semantic-rich with its outline replaced by a 30 x 20 mm rectangle with 2 mm corners whose
+    arcs are drawn through a mid point that puts their centres off the nm grid (as KiCad saves
+    many real boards). KiKit's outline polygon of such a board depends on where it is placed."""
+    board = pcbnew.LoadBoard(str(FIXTURES / "semantic-rich.kicad_pcb"))
+    for item in [item for item in board.GetDrawings() if item.GetLayer() == pcbnew.Edge_Cuts]:
+        board.Delete(item)  # Remove() leaves pcbnew objects that crash at garbage collection
+    mm = pcbnew.FromMM(1)
+
+    def point(x, y):
+        return pcbnew.VECTOR2I(int(round(x * mm)), int(round(y * mm)))
+
+    def add(shape, *points):
+        item = pcbnew.PCB_SHAPE(board)
+        item.SetShape(shape)
+        item.SetLayer(pcbnew.Edge_Cuts)
+        item.SetWidth(pcbnew.FromMM(0.05))
+        if shape == pcbnew.SHAPE_T_ARC:
+            item.SetArcGeometry(*points)
+        else:
+            item.SetStart(points[0])
+            item.SetEnd(points[1])
+        board.Add(item)
+
+    w, h, r, m = 30, 20, 2, 0.586  # m: the mid point of a 2 mm corner, rounded like KiCad's files
+    add(pcbnew.SHAPE_T_SEGMENT, point(r, 0), point(w - r, 0))
+    add(pcbnew.SHAPE_T_SEGMENT, point(w, r), point(w, h - r))
+    add(pcbnew.SHAPE_T_SEGMENT, point(w - r, h), point(r, h))
+    add(pcbnew.SHAPE_T_SEGMENT, point(0, h - r), point(0, r))
+    add(pcbnew.SHAPE_T_ARC, point(0, r), point(m, m), point(r, 0))
+    add(pcbnew.SHAPE_T_ARC, point(w - r, 0), point(w - m, m), point(w, r))
+    add(pcbnew.SHAPE_T_ARC, point(w, h - r), point(w - m, h - m), point(w - r, h))
+    add(pcbnew.SHAPE_T_ARC, point(r, h), point(m, h - m), point(0, h - r))
+    board.Save(str(board_path))
+
+
+def test_rounded_outline_with_off_grid_arcs_is_verified(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "rounded.kicad_pcb"
+    write_rounded_board(pcbnew, source)
+    output = tmp_path / "rounded-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["panel"]["max_width_mm"] = 200
+    data["panel"]["tabs"]["mode"] = "fixed"
+    data["panel"]["cuts"] = {"mode": "mousebites", "drill_mm": 0.5, "spacing_mm": 0.8, "offset_mm": 0, "prolong_mm": 0}
+    data["panel"]["post"]["verify_refill_areas"] = False
+    data["boards"] = [{"board": str(source), "qty": 1, "margin_mm": 1, "rotate": angle} for angle in (0, 90, 180, 270)]
+    project_path = tmp_path / "rounded.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
 
 
 def _assert_saved_mutation_rejected(tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb"):
@@ -751,6 +811,65 @@ def test_single_panel_cutout_geometry_is_enforced_after_refill(tmp_path: Path):
         # the missing cutout is extra board material that no source accounts for
         with pytest.raises(VerificationError, match="unmodeled added substrate material"):
             verify_result(root, plan, contract)
+    finally:
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(("shift_um", "accepted"), [(1, True), (10, False), (50, False)])
+def test_outline_tolerance_accepts_float_noise_but_not_a_moved_cutout(tmp_path: Path, shift_um, accepted):
+    """The outline check allows the few um KiKit's float outline may differ by
+    (fingerprint.substrate_tolerance_iu), and no more: a cutout moved by 50 um is rejected."""
+    pcbnew = pytest.importorskip("pcbnew")
+    from kikit.common import fakeKiCADGui
+
+    from kikit_packer.config import load_project
+    from kikit_packer.fingerprint import inventory_board
+    from kikit_packer.plugin_child import run
+    from kikit_packer.protocol import atomic_write_json, file_sha256, load_json
+    from kikit_packer.runner import prepare_run
+    from kikit_packer.verify import VerificationError, verify_result
+
+    _app = fakeKiCADGui()
+    source = tmp_path / "source.kicad_pcb"
+    shutil.copy2(EXAMPLE / "main.kicad_pcb", source)
+    add_refilled_rectangular_cutout(pcbnew, source)
+    data = project(tmp_path / "panel.kicad_pcb", single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["boards"][0]["board"] = str(source)
+    data["panel"]["post"]["verify_refill_areas"] = False  # the mutation invalidates refill evidence
+    project_path = tmp_path / "project.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    root = None
+    try:
+        root, plan, contract = prepare_run(load_project(project_path))
+        assert 3000 <= plan["instances"][0]["expected_inventory"]["substrate_tolerance_iu"] < pcbnew.FromMM(0.05)
+        run(root / "run-contract.json")
+        staged = root / contract["staged_output"]
+        board = pcbnew.LoadBoard(str(staged))
+        center = board.GetBoardEdgesBoundingBox().GetCenter()
+        cutout_edges = [
+            item
+            for item in board.GetDrawings()
+            if item.GetLayer() == pcbnew.Edge_Cuts
+            and abs(item.GetBoundingBox().GetCenter().x - center.x) < pcbnew.FromMM(2)
+            and abs(item.GetBoundingBox().GetCenter().y - center.y) < pcbnew.FromMM(2)
+        ]
+        assert len(cutout_edges) == 4
+        for edge in cutout_edges:
+            edge.Move(pcbnew.VECTOR2I(shift_um * 1000, 0))
+        board.Save(str(staged))
+        result_path = root / contract["plugin_result_path"]
+        result = load_json(result_path)
+        result["inventories"]["saved_output"] = inventory_board(board)
+        for artifact in result["artifacts"]:
+            artifact["sha256"] = file_sha256(root / artifact["path"])
+        atomic_write_json(result_path, result)
+        if accepted:
+            verify_result(root, plan, contract)
+        else:
+            with pytest.raises(VerificationError, match="substrate"):
+                verify_result(root, plan, contract)
     finally:
         if root is not None:
             shutil.rmtree(root, ignore_errors=True)

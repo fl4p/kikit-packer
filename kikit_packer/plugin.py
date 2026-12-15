@@ -326,7 +326,7 @@ class RecorderHook(HookPlugin):
         self.state["instances"] = [
             {
                 "instance_id": instance["instance_id"],
-                "substrate_bounds_pre_page_iu": [int(value) for value in substrate.substrates.bounds],
+                "substrate_bounds_pre_page_iu": [int(round(value)) for value in substrate.substrates.bounds],
                 "output_item_uuids": records.get(instance["instance_id"], {}).get("output_item_uuids", []),
             }
             for instance, substrate in zip(self.plan["instances"], self.substrates)
@@ -389,7 +389,7 @@ class RecorderHook(HookPlugin):
             if item_uuid in all_uuids
         }
         self.state["final_substrate_bounds_iu"] = [
-            [int(value) for value in substrate.substrates.bounds] for substrate in self.substrates
+            [int(round(value)) for value in substrate.substrates.bounds] for substrate in self.substrates
         ]
         atomic_write_json(self.root / "plugin-state.json", self.state)
 

@@ -50,14 +50,21 @@ def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], li
     expected = unary_union([material for _, material in instance_material])
     edges = [item for item in board.GetDrawings() if item.GetLayer() == pcbnew.Edge_Cuts]
     saved = Substrate(edges).substrates
-    if expected.difference(saved).area > 1:
+    # The saved outline may lie up to `tolerance` from the planned one (see
+    # fingerprint.substrate_tolerance_iu), which leaves slivers narrower than that along the
+    # outline. Anything wider is a real difference.
+    tolerance = max(planned["expected_inventory"]["substrate_tolerance_iu"] for planned in plan["instances"])
+
+    def pieces(geometry):
+        return [
+            part
+            for part in getattr(geometry, "geoms", [geometry])
+            if not part.is_empty and part.area > 1 and not part.buffer(-tolerance / 2).is_empty
+        ]
+
+    if pieces(expected.difference(saved)):
         raise VerificationError("saved panel material removes planned source substrate")
-    added = saved.difference(expected)
-    components = [
-        geometry
-        for geometry in getattr(added, "geoms", [added])
-        if not geometry.is_empty and geometry.area > 1
-    ]
+    components = pieces(saved.difference(expected))
     if len(instance_material) == 1 and components:
         raise VerificationError("single-board panel contains unmodeled added substrate material")
     graph_edges = []
@@ -108,7 +115,23 @@ def _mousebite_candidates(cut, settings, saved_material) -> set[tuple[tuple[int,
     return candidates
 
 
+def _same_holes(actual, expected, tolerance) -> bool:
+    """Every hole within `tolerance` of its own expected hole, one to one. KiKit places holes on
+    its own float outline, which lies up to the outline tolerance from the planned one; holes are
+    far more than that apart, so the nearest expected hole is the matching one."""
+    if len(actual) != len(expected):
+        return False
+    unmatched = list(expected)
+    for x, y in actual:
+        nearest = min(unmatched, key=lambda point: (point[0] - x) ** 2 + (point[1] - y) ** 2)
+        if (nearest[0] - x) ** 2 + (nearest[1] - y) ** 2 > tolerance ** 2:
+            return False
+        unmatched.remove(nearest)
+    return True
+
+
 def _verify_saved_cuts(board, plan, tab_cuts) -> None:
+    tolerance = max(planned["expected_inventory"]["substrate_tolerance_iu"] for planned in plan["instances"])
     import pcbnew
 
     settings = plan["resolved_settings"]["project"]["cuts"]
@@ -166,19 +189,24 @@ def _verify_saved_cuts(board, plan, tab_cuts) -> None:
                 or pad.GetDrillSize().y != expected_drill
             ):
                 raise VerificationError("mousebite pad fabrication attributes differ from the run plan")
-        first_dx = positions[1].x - positions[0].x
-        first_dy = positions[1].y - positions[0].y
-        distance2 = first_dx * first_dx + first_dy * first_dy
-        if distance2 == 0:
+        # evenly spaced along a straight line, to within the outline tolerance: KiKit places the
+        # holes on its float outline, so they can be a nm or so off an exact integer pattern
+        first, last, count = positions[0], positions[-1], len(positions) - 1
+        step = ((last.x - first.x) / count, (last.y - first.y) / count)
+        if step[0] * step[0] + step[1] * step[1] <= (2 * tolerance) ** 2:
             raise VerificationError("mousebite holes overlap")
-        for left, right in zip(positions, positions[1:]):
-            dx = right.x - left.x
-            dy = right.y - left.y
-            if dx * first_dy != dy * first_dx or dx * dx + dy * dy != distance2:
+        for index, point in enumerate(positions):
+            dx = point.x - (first.x + index * step[0])
+            dy = point.y - (first.y + index * step[1])
+            if dx * dx + dy * dy > tolerance * tolerance:
                 raise VerificationError("mousebite holes are not a uniform collinear pattern")
-        actual_positions = tuple(sorted((int(point.x), int(point.y)) for point in positions))
+        actual_positions = [(int(point.x), int(point.y)) for point in positions]
         match = next(
-            (index for index, candidates in enumerate(remaining_candidates) if actual_positions in candidates),
+            (
+                index
+                for index, candidates in enumerate(remaining_candidates)
+                if any(_same_holes(actual_positions, candidate, tolerance) for candidate in candidates)
+            ),
             None,
         )
         if match is None:
@@ -341,20 +369,38 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
         max(bounds[2] for bounds in expected_bounds_by_instance),
         max(bounds[3] for bounds in expected_bounds_by_instance),
     ]
-    panel_bounds = findBoardBoundingBox(board)
-    if (
-        panel_bounds.GetWidth() != expected_panel_bounds[2] - expected_panel_bounds[0]
-        or panel_bounds.GetHeight() != expected_panel_bounds[3] - expected_panel_bounds[1]
-    ):
-        raise VerificationError("saved panel outline dimensions differ from planned substrates")
-    page_delta = (
-        panel_bounds.GetLeft() - expected_panel_bounds[0],
-        panel_bounds.GetTop() - expected_panel_bounds[1],
-    )
-    expected_items = []
+    # KiKit's outline polygon may lie up to `tolerance` from the planned outline (see
+    # fingerprint.substrate_tolerance_iu), so the bounds it reports and saves do too.
+    tolerance = max(planned["expected_inventory"]["substrate_tolerance_iu"] for planned in plan["instances"])
+
+    def near(actual_bounds, expected_bounds) -> bool:
+        return len(actual_bounds) == 4 and all(
+            abs(int(a) - int(e)) <= tolerance for a, e in zip(actual_bounds, expected_bounds)
+        )
+
     final_bounds = result.get("final_substrate_bounds_iu", [])
     if len(final_bounds) != len(plan["instances"]):
         raise VerificationError("final substrate bounds do not represent every instance")
+    # KiKit moves the whole panel by one integer vector when it places it on the page; both
+    # bounds come from the same KiKit polygon, so their difference is that vector exactly
+    page_shifts = {
+        (final[0] - actual["substrate_bounds_pre_page_iu"][0], final[1] - actual["substrate_bounds_pre_page_iu"][1])
+        for final, actual in zip(final_bounds, actual_instances)
+        if len(final) == 4 and len(actual.get("substrate_bounds_pre_page_iu", [])) == 4
+    }
+    if len(page_shifts) != 1:
+        raise VerificationError("final substrate bounds differ from saved-board translation")
+    page_delta = next(iter(page_shifts))
+    panel_bounds = findBoardBoundingBox(board)
+    saved_panel_bounds = [panel_bounds.GetLeft(), panel_bounds.GetTop(), panel_bounds.GetRight(), panel_bounds.GetBottom()]
+    if not near(saved_panel_bounds, [
+        expected_panel_bounds[0] + page_delta[0],
+        expected_panel_bounds[1] + page_delta[1],
+        expected_panel_bounds[2] + page_delta[0],
+        expected_panel_bounds[3] + page_delta[1],
+    ]):
+        raise VerificationError("saved panel outline dimensions differ from planned substrates")
+    expected_items = []
     for planned, actual, expected_bounds, final_bound in zip(
         plan["instances"], actual_instances, expected_bounds_by_instance, final_bounds
     ):
@@ -366,13 +412,14 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
             expected_bounds[0] + origin[0] + page_delta[0],
             expected_bounds[1] + origin[1] + page_delta[1],
         ))
-        if actual.get("substrate_bounds_pre_page_iu") != expected_bounds:
+        pre_page = actual.get("substrate_bounds_pre_page_iu")
+        if not near(pre_page, expected_bounds):
             raise VerificationError("actual placement differs from supplied plan for {}".format(planned["instance_id"]))
         translated_bounds = [
-            expected_bounds[0] + page_delta[0],
-            expected_bounds[1] + page_delta[1],
-            expected_bounds[2] + page_delta[0],
-            expected_bounds[3] + page_delta[1],
+            pre_page[0] + page_delta[0],
+            pre_page[1] + page_delta[1],
+            pre_page[2] + page_delta[0],
+            pre_page[3] + page_delta[1],
         ]
         if final_bound != translated_bounds:
             raise VerificationError("final substrate bounds differ from saved-board translation")

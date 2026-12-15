@@ -2,7 +2,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from .geometry import canonical_ring_points, rotate_in_area
 
@@ -492,6 +492,42 @@ def _profile(values: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def substrate_tolerance_iu(board) -> int:
+    """How far the saved outline of a copy of this board can lie from the planned outline, in nm.
+
+    KiKit turns the outline into a polygon whose exact points depend on where the board is
+    placed, so the planned outline (built at the source position) and the saved one differ:
+    - KiKit simplifies outlines with tolerance SHP_EPSILON (1 um), and which points that drops
+      depends on the floating-point coordinates. The saved side is simplified at least four times
+      (the board's substrate, the panel substrate after each union, serialisation, reading the
+      saved panel back) and the plan once: 5 x SHP_EPSILON.
+    - KiKit cuts an arc into max(angle * 128 // 360, 12) points. Only where angle * 128 / 360 is
+      within float noise of a whole number (90 and 180 degree arcs, say) can a move change that
+      count by one; two cuttings then lie within the chord error (sagitta) of the coarser,
+      r * (1 - cos(angle / (2 * chords))). Circles always get 128 points and add nothing.
+    """
+    import math
+
+    import pcbnew
+    from kikit.common import SHP_EPSILON
+
+    def points(angle: float) -> int:
+        return max(int(angle * 128 // 360), 12)
+
+    arc_error = 0.0
+    for item in board.GetDrawings():
+        if item.GetLayer() != pcbnew.Edge_Cuts or item.GetShape() != pcbnew.SHAPE_T_ARC:
+            continue
+        angle = abs(item.GetArcAngle().AsDegrees())
+        fewest = points(angle - 0.01)
+        if fewest == points(angle + 0.01):
+            continue  # the point count cannot change with a move
+        chords = max(fewest - 1, 1)  # n points make n - 1 chords
+        arc_error = max(arc_error, item.GetRadius() * (1 - math.cos(math.radians(angle) / (2 * chords))))
+    epsilon = cast(int, SHP_EPSILON)  # pcbnew.FromMM(0.001); its stub type is too wide
+    return int(math.ceil(5 * epsilon + arc_error))
+
+
 def _substrate_profiles(board, outline_bounds_iu, rotations) -> dict[str, list[dict[str, Any]]]:
     import pcbnew
     from kikit.substrate import Substrate
@@ -574,6 +610,7 @@ def source_copy_profile(board, source_area_iu, outline_bounds_iu, rotations=(0, 
         "selected_count": len(fingerprints),
         "npth_count": npth_count,
         "substrates": _substrate_profiles(board, outline_bounds_iu, rotations),
+        "substrate_tolerance_iu": substrate_tolerance_iu(board),
     }
 
 

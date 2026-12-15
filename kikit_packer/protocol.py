@@ -436,8 +436,9 @@ def _validate_plan(value: dict[str, Any]) -> None:
             "selected_count": int,
             "npth_count": int,
             "substrates": dict,
+            "substrate_tolerance_iu": int,
         })
-        for count in ("selected_count", "npth_count"):
+        for count in ("selected_count", "npth_count", "substrate_tolerance_iu"):
             _integer(inventory[count], f"expected_inventory.{count}", 0)
         angles = {str(angle) for angle in ORIGIN_FOR_ROTATION}
         if (

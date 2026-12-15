@@ -35,3 +35,13 @@ def test_parent_rejects_self_reported_or_invalid_tab_connectivity(mutation):
     mutation(tabs)
     with pytest.raises(VerificationError):
         _verify_tab_connectivity(tabs, INSTANCE_IDS)
+
+
+def test_same_holes_matches_one_to_one_within_tolerance():
+    from kikit_packer.verify import _same_holes
+
+    expected = [(0, 0), (800_000, 0), (1_600_000, 0)]
+    assert _same_holes([(1, 0), (800_000, -1), (1_600_000, 0)], expected, 3)
+    assert not _same_holes([(5, 0), (800_000, 0), (1_600_000, 0)], expected, 3)
+    assert not _same_holes([(0, 0), (0, 0), (1_600_000, 0)], expected, 3)  # one hole twice
+    assert not _same_holes(expected[:2], expected, 3)

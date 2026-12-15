@@ -88,16 +88,22 @@ shapes) unmoved and rounds turned text boxes differently.
 
 Still open, not about rotation, each its own change:
 
-- **Outline tolerance.** KiKit approximates arcs with 128 segments per circle, and moving a board
-  can change the segment count of an arc whose centre is off the nm grid, so the saved outline
-  differs by up to about the chord error (about 1 um for a 2 mm radius). The check allows 1 nm^2,
-  so boards with such arcs are refused (seed-test-3v3d).
+- ~~**Outline tolerance.**~~ Fixed: checks that compare KiKit's float outline (material,
+  panel and placement bounds, mousebite holes) allow a per-board tolerance derived from KiKit's
+  simplification (5 x 1 um) and the arcs whose point count a move can change
+  (`fingerprint.substrate_tolerance_iu`). seed-test-3v3d now packs at all four angles.
+  Possible leftovers, not seen yet: a sliver joined to a tab, and hole counts on cuts that are an
+  exact multiple of the spacing; both refuse a panel rather than pass a bad one.
 - ~~**Setup digest.**~~ Fixed: the panel now inherits the authority's plot settings (KiKit left
   them at KiCad's defaults), and the authority's setup is digested as the running KiCad saves it,
   so files from older KiCad versions compare fairly. smart-shunt and mu_lna now pass the setup
   check; they then fail on outline size and on items (via layers, footprint boxes), not yet looked
   into.
 - KiKit can leave tab stubs that touch one board; verification refuses them.
+- **Items on real boards** (smart-shunt, mu_lna): item positions are snapped to 10 nm in the
+  source frame and in the panel frame, which differ by moves that are not multiples of 10 nm;
+  and the expected copy selects items from the exact source area while KiKit uses an enlarged
+  one (edge width plus tolerance), so edge items appear unpredicted.
 
 ### 4. Pack modes, `center` and V-cuts in the app
 
