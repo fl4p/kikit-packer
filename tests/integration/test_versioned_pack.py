@@ -431,7 +431,89 @@ def test_rounded_outline_with_off_grid_arcs_is_verified(tmp_path: Path):
     assert process.returncode == 0, process.stderr
 
 
-def _assert_saved_mutation_rejected(tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb"):
+def add_real_board_quirks(pcbnew, board_path: Path):
+    """What made real boards fail item verification: a footprint whose silkscreen reaches past
+    the source area (KiKit takes a footprint by its origin), a zone KiKit crops at a rounded
+    corner, a rectangle (KiCad re-sorts its corners when turned), small graphic arcs (KiCad
+    recomputes their centre on loading), a track arc (whose radius is a float) and coordinates
+    that are not multiples of 10 nm."""
+    board = pcbnew.LoadBoard(str(board_path))
+    box = board.GetBoardEdgesBoundingBox()
+    mm = pcbnew.FromMM(1)
+    footprint = next(iter(board.GetFootprints()))
+    line = pcbnew.PCB_SHAPE(footprint)
+    line.SetShape(pcbnew.SHAPE_T_SEGMENT)
+    line.SetLayer(pcbnew.F_SilkS)
+    line.SetWidth(pcbnew.FromMM(0.15))
+    line.SetStart(footprint.GetPosition())
+    line.SetEnd(pcbnew.VECTOR2I(box.GetRight() + 3 * mm, footprint.GetPosition().y))
+    footprint.Add(line)
+    zone = pcbnew.ZONE(board)
+    zone.SetLayer(pcbnew.B_Cu)
+    zone.SetIsRuleArea(True)
+    outline = zone.Outline()
+    outline.NewOutline()
+    for x, y in ((-2, -2), (6, -2), (6, 5), (-2, 5)):
+        outline.Append(box.GetLeft() + x * mm, box.GetTop() + y * mm)
+    board.Add(zone)
+    corner = pcbnew.VECTOR2I(box.GetLeft() + 3 * mm, box.GetTop() + 3 * mm)
+    rectangle = pcbnew.PCB_SHAPE(board)
+    rectangle.SetShape(pcbnew.SHAPE_T_RECTANGLE)
+    rectangle.SetLayer(pcbnew.F_Fab)
+    rectangle.SetWidth(pcbnew.FromMM(0.1))
+    rectangle.SetStart(corner)
+    rectangle.SetEnd(corner + pcbnew.VECTOR2I(4 * mm, 2 * mm))
+    board.Add(rectangle)
+    for index in range(8):  # small quarter arcs, like the corners of a drawn rounded box
+        arc = pcbnew.PCB_SHAPE(board)
+        arc.SetShape(pcbnew.SHAPE_T_ARC)
+        arc.SetLayer(pcbnew.F_SilkS)
+        arc.SetWidth(pcbnew.FromMM(0.15))
+        center = corner + pcbnew.VECTOR2I(index * 600_000 + 50_000, 4 * mm + index * 150_000)
+        arc.SetCenter(center)
+        arc.SetStart(center + pcbnew.VECTOR2I(-700_000, 0))
+        arc.SetArcAngleAndEnd(pcbnew.EDA_ANGLE(90, pcbnew.DEGREES_T), True)
+        board.Add(arc)
+    track_arc = pcbnew.PCB_ARC(board)
+    track_arc.SetLayer(pcbnew.F_Cu)
+    track_arc.SetWidth(pcbnew.FromMM(0.25))
+    track_arc.SetStart(corner + pcbnew.VECTOR2I(0, 7 * mm))
+    track_arc.SetMid(corner + pcbnew.VECTOR2I(1_234_567, 6 * mm + 333_333))
+    track_arc.SetEnd(corner + pcbnew.VECTOR2I(3 * mm, 7 * mm))
+    board.Add(track_arc)
+    shift = pcbnew.VECTOR2I(12_345, 6_789)
+    for item in [*board.GetFootprints(), *board.GetTracks(), *board.Zones(), *board.GetDrawings()]:
+        item.Move(shift)
+    board.Save(str(board_path))
+
+
+def test_real_board_quirks_are_verified_at_all_angles(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "quirks.kicad_pcb"
+    write_rounded_board(pcbnew, source)
+    add_real_board_quirks(pcbnew, source)
+    output = tmp_path / "quirks-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["panel"]["max_width_mm"] = 200
+    data["panel"]["tabs"]["mode"] = "fixed"
+    data["panel"]["post"]["verify_refill_areas"] = False
+    data["boards"] = [{"board": str(source), "qty": 1, "margin_mm": 1, "rotate": angle} for angle in (0, 90, 180, 270)]
+    project_path = tmp_path / "quirks.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+
+
+def _assert_saved_mutation_rejected(
+    tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb", match: str = "geometry or fabrication"
+):
     pcbnew = pytest.importorskip("pcbnew")
     from kikit_packer.config import load_project
     from kikit_packer.plugin_child import run
@@ -463,11 +545,151 @@ def _assert_saved_mutation_rejected(tmp_path: Path, mutate, source_path: Path = 
             result["refill_area_check"]["input_sha256"][artifact["kind"]] = artifact["sha256"]
         result["refill_area_check"]["board_sha256"] = board_hash
         atomic_write_json(result_path, result)
-        with pytest.raises(VerificationError, match="geometry or fabrication"):
+        with pytest.raises(VerificationError, match=match):
             verify_result(root, plan, contract)
     finally:
         if root is not None:
             shutil.rmtree(root, ignore_errors=True)
+
+
+def _source_with_pad_details(pcbnew, path: Path):
+    """semantic-rich plus details the fingerprint once missed: a trapezoid pad, a pad with its own
+    back-layer size, a keepout zone owned by a footprint, a graphic arc (fingerprinted by its
+    midpoint), a rectangle (whose corners KiCad re-sorts), a via with its own back-layer diameter
+    and a track arc."""
+    board = pcbnew.LoadBoard(str(FIXTURES / "semantic-rich.kicad_pcb"))
+    box = board.GetBoardEdgesBoundingBox()
+    mm = pcbnew.FromMM(1)
+    footprint = pcbnew.FOOTPRINT(board)
+    footprint.SetReference("PD1")
+    footprint.SetPosition(pcbnew.VECTOR2I(box.GetLeft() + 4 * mm, box.GetTop() + 4 * mm))
+    board.Add(footprint)
+    trapezoid = pcbnew.PAD(footprint)
+    trapezoid.SetNumber("1")
+    trapezoid.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    trapezoid.SetLayerSet(pcbnew.PAD.SMDMask())
+    trapezoid.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_TRAPEZOID)
+    trapezoid.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm, mm))
+    trapezoid.SetDelta(pcbnew.F_Cu, pcbnew.VECTOR2I(0, mm // 10))
+    trapezoid.SetPosition(footprint.GetPosition())
+    footprint.Add(trapezoid)
+    stacked = pcbnew.PAD(footprint)
+    stacked.SetNumber("2")
+    stacked.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    stacked.SetLayerSet(pcbnew.PAD.PTHMask())
+    stacked.Padstack().SetMode(pcbnew.PADSTACK.MODE_FRONT_INNER_BACK)
+    stacked.SetSize(pcbnew.B_Cu, pcbnew.VECTOR2I(2 * mm, 2 * mm))
+    stacked.SetPosition(footprint.GetPosition() + pcbnew.VECTOR2I(3 * mm, 0))
+    footprint.Add(stacked)
+    keepout = pcbnew.ZONE(footprint)
+    keepout.SetLayer(pcbnew.F_Cu)
+    keepout.SetIsRuleArea(True)
+    keepout.SetDoNotAllowTracks(True)
+    outline = keepout.Outline()
+    outline.NewOutline()
+    for x, y in ((-1, 2), (5, 2), (5, 4), (-1, 4)):
+        outline.Append(footprint.GetPosition().x + x * mm, footprint.GetPosition().y + y * mm)
+    footprint.Add(keepout)
+    origin = footprint.GetPosition()
+    arc = pcbnew.PCB_SHAPE(board)
+    arc.SetShape(pcbnew.SHAPE_T_ARC)
+    arc.SetLayer(pcbnew.F_SilkS)
+    arc.SetWidth(pcbnew.FromMM(0.15))
+    arc.SetArcGeometry(origin + pcbnew.VECTOR2I(0, 6 * mm), origin + pcbnew.VECTOR2I(2 * mm, 5 * mm),
+                       origin + pcbnew.VECTOR2I(4 * mm, 6 * mm))
+    board.Add(arc)
+    rectangle = pcbnew.PCB_SHAPE(board)
+    rectangle.SetShape(pcbnew.SHAPE_T_RECTANGLE)
+    rectangle.SetLayer(pcbnew.F_Fab)
+    rectangle.SetWidth(pcbnew.FromMM(0.1))
+    rectangle.SetStart(origin + pcbnew.VECTOR2I(0, 8 * mm))
+    rectangle.SetEnd(origin + pcbnew.VECTOR2I(4 * mm, 9 * mm))
+    board.Add(rectangle)
+    via = pcbnew.PCB_VIA(board)
+    via.SetPosition(origin + pcbnew.VECTOR2I(6 * mm, 0))
+    via.SetDrill(pcbnew.FromMM(0.3))
+    via.Padstack().SetMode(pcbnew.PADSTACK.MODE_FRONT_INNER_BACK)
+    via.SetWidth(pcbnew.F_Cu, pcbnew.FromMM(0.6))
+    via.SetWidth(pcbnew.B_Cu, pcbnew.FromMM(0.8))
+    board.Add(via)
+    track_arc = pcbnew.PCB_ARC(board)
+    track_arc.SetLayer(pcbnew.B_Cu)
+    track_arc.SetWidth(pcbnew.FromMM(0.25))
+    track_arc.SetStart(origin + pcbnew.VECTOR2I(0, 10 * mm))
+    track_arc.SetMid(origin + pcbnew.VECTOR2I(2 * mm, 9 * mm))
+    track_arc.SetEnd(origin + pcbnew.VECTOR2I(4 * mm, 10 * mm))
+    board.Add(track_arc)
+    board.Save(str(path))
+
+
+def _pad_details_footprint(board):
+    return next(footprint for footprint in board.GetFootprints() if footprint.GetReference() == "PD1")
+
+
+def test_saved_padstack_zone_arc_and_rectangle_mutations_are_rejected(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    source = tmp_path / "pad-details.kicad_pcb"
+    _source_with_pad_details(pcbnew, source)
+
+    def trapezoid_delta(pcbnew, board):
+        pad = next(pad for pad in _pad_details_footprint(board).Pads() if pad.GetNumber() == "1")
+        pad.SetDelta(pcbnew.F_Cu, pcbnew.VECTOR2I(0, pcbnew.FromMM(0.3)))
+
+    def back_layer_size(pcbnew, board):
+        pad = next(pad for pad in _pad_details_footprint(board).Pads() if pad.GetNumber() == "2")
+        pad.SetSize(pcbnew.B_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(4), pcbnew.FromMM(2)))
+
+    def keepout_moved(pcbnew, board):
+        next(iter(_pad_details_footprint(board).Zones())).Move(pcbnew.VECTOR2I(pcbnew.FromMM(1), 0))
+
+    def keepout_dropped(_pcbnew, board):
+        footprint = _pad_details_footprint(board)
+        footprint.Delete(next(iter(footprint.Zones())))
+
+    def silk_arc(board):
+        return next(item for item in board.GetDrawings() if item.GetClass() == "PCB_SHAPE"
+                    and item.GetShape() == pcbnew.SHAPE_T_ARC and item.GetLayer() == pcbnew.F_SilkS)
+
+    def arc_bulge(pcbnew, board):
+        arc = silk_arc(board)
+        arc.SetArcGeometry(arc.GetStart(), arc.GetArcMid() + pcbnew.VECTOR2I(0, -pcbnew.FromMM(0.5)), arc.GetEnd())
+
+    def rectangle_resized(pcbnew, board):
+        rectangle = next(item for item in board.GetDrawings() if item.GetClass() == "PCB_SHAPE"
+                         and item.GetShape() == pcbnew.SHAPE_T_RECTANGLE and item.GetLayer() == pcbnew.F_Fab)
+        rectangle.SetEnd(rectangle.GetEnd() + pcbnew.VECTOR2I(pcbnew.FromMM(0.1), 0))
+
+    def stacked_via(board):
+        return next(track for track in board.GetTracks() if track.GetClass() == "PCB_VIA"
+                    and track.Padstack().Mode() == pcbnew.PADSTACK.MODE_FRONT_INNER_BACK)
+
+    def via_back_wider(pcbnew, board):
+        stacked_via(board).SetWidth(pcbnew.B_Cu, pcbnew.FromMM(2.4))
+
+    def via_back_narrower(pcbnew, board):
+        stacked_via(board).SetWidth(pcbnew.B_Cu, pcbnew.FromMM(0.4))
+
+    def track_arc_flipped(pcbnew, board):
+        arc = next(track for track in board.GetTracks() if track.GetClass() == "PCB_ARC")
+        start, end = arc.GetStart(), arc.GetEnd()
+        arc.SetMid(pcbnew.VECTOR2I(arc.GetMid().x, 2 * start.y - arc.GetMid().y))
+        arc.SetStart(start)
+        arc.SetEnd(end)
+
+    for index, (mutate, match) in enumerate((
+        (trapezoid_delta, "geometry or fabrication"),
+        (back_layer_size, "geometry or fabrication"),
+        (keepout_moved, "zone outline differs"),
+        (keepout_dropped, "geometry or fabrication|zones differ"),
+        (arc_bulge, "geometry or fabrication"),
+        (rectangle_resized, "geometry or fabrication"),
+        (via_back_wider, "geometry or fabrication"),
+        (via_back_narrower, "geometry or fabrication"),
+        (track_arc_flipped, "geometry or fabrication"),
+    )):
+        case = tmp_path / str(index)
+        case.mkdir()
+        _assert_saved_mutation_rejected(case, mutate, source, match)
 
 
 def test_saved_geometry_mutation_is_rejected(tmp_path: Path):

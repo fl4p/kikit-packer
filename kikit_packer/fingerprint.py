@@ -6,7 +6,7 @@ from typing import Any, Callable, cast
 
 from .geometry import canonical_ring_points, rotate_in_area
 
-PROFILE = "kicad10-kikit181-v2"
+PROFILE = "kicad10-kikit181-v3"
 SUPPORTED_CLASSES = {
     "FOOTPRINT",
     "PAD",
@@ -25,7 +25,7 @@ SUPPORTED_CLASSES = {
 
 class FingerprintError(RuntimeError):
     pass
-_POINT_FIELDS = {"bbox", "position", "start", "end", "center", "bezierc1", "bezierc2"}
+_POINT_FIELDS = {"position", "start", "end", "center", "mid", "bezierc1", "bezierc2"}
 _VALUE_METHODS = (
     "GetText",
     "GetWidth",
@@ -143,6 +143,7 @@ def iter_board_items(board):
         yield from footprint.GetFields()
         yield from footprint.Pads()
         yield from footprint.GraphicalItems()
+        yield from footprint.Zones()
     yield from board.GetTracks()
     yield from board.Zones()
     yield from board.GetDrawings()
@@ -176,6 +177,42 @@ def _polyset_geometry(polyset) -> list[dict[str, Any]]:
     return sorted(polygons, key=semantic_digest)
 
 
+def _padstack(pad) -> dict[str, Any]:
+    """A pad's copper shape on each layer it defines separately (front, inner, back, or each
+    copper layer). The pad-level getters report only the default layer. All values are in the
+    pad's own frame, so they do not change when the pad is moved or turned."""
+    import pcbnew
+
+    padstack = pad.Padstack()
+    layers = []
+    for layer in padstack.UniqueLayers():
+        entry = {
+            "layer": int(layer),
+            "shape": int(pad.GetShape(layer)),
+            "anchorshape": int(pad.GetAnchorPadShape(layer)),
+            "size": _point(pad.GetSize(layer)),
+            "offset": _point(pad.GetOffset(layer)),
+            "delta": _point(pad.GetDelta(layer)),
+            "roundrectradiusratio": format(float(pad.GetRoundRectRadiusRatio(layer)), ".15g"),
+            "chamferrectratio": format(float(pad.GetChamferRectRatio(layer)), ".15g"),
+            "chamferpositions": int(pad.GetChamferPositions(layer)),
+        }
+        if entry["shape"] == int(pcbnew.PAD_SHAPE_CUSTOM):
+            entry["custom_geometry"] = _polyset_geometry(pad.GetCustomShapeAsPolygon(layer))
+        layers.append(entry)
+    return {"mode": int(padstack.Mode()), "layers": sorted(layers, key=lambda entry: entry["layer"])}
+
+
+def _via_padstack(via) -> dict[str, Any]:
+    """A via's diameter on each layer it defines separately; GetWidth() reports only one."""
+    padstack = via.Padstack()
+    layers = [
+        {"layer": int(layer), "shape": int(padstack.Shape(layer)), "size": _point(padstack.Size(layer))}
+        for layer in padstack.UniqueLayers()
+    ]
+    return {"mode": int(padstack.Mode()), "layers": sorted(layers, key=lambda entry: entry["layer"])}
+
+
 def _value_key(method: str) -> str:
     return method[2:].lower() if method.startswith("Is") else method[3:].lower()
 
@@ -184,11 +221,13 @@ def item_fingerprint(item) -> dict[str, Any]:
     item_class = str(item.GetClass())
     if item_class not in SUPPORTED_CLASSES:
         raise FingerprintError(f"unsupported KiCad item class: {item_class}")
-    box = item.GetBoundingBox()
+    # Only geometry KiCad stores is recorded. Derived values (bounding boxes, the centre of a
+    # text, track, pad or segment) are rounded by KiCad, differently once an item is turned or
+    # moved. Stored geometry that the plain getters miss is recorded explicitly: a pad's
+    # per-layer shapes (_padstack) and the zones a footprint owns (iter_board_items).
     value: dict[str, Any] = {
         "class": item_class,
         "layer": int(item.GetLayer()),
-        "bbox": [int(box.GetLeft()), int(box.GetTop()), int(box.GetRight()), int(box.GetBottom())],
     }
     layer_set = _call(item, "GetLayerSet")
     if layer_set is not None and hasattr(layer_set, "Seq"):
@@ -212,6 +251,16 @@ def item_fingerprint(item) -> dict[str, Any]:
         result = _call(item, name)
         if result is not None:
             value[_value_key(name)] = _primitive(result)
+    if item_class == "PCB_ARC":
+        # a track arc is stored as start, mid and end; its centre (GetPosition) and radius are
+        # computed from them
+        value["mid"] = _point(item.GetMid())
+        value.pop("position", None)
+        value.pop("radius", None)
+    if item_class == "PCB_VIA":
+        value["padstack"] = _via_padstack(item)
+    if not (item_class in {"PCB_SHAPE", "FP_SHAPE"} and value.get("shape") in (2, 3)):
+        value.pop("center", None)  # stored only for graphic circles (arcs: below)
     if value["class"] == "ZONE":
         value.pop("position", None)
         value.pop("center", None)
@@ -223,18 +272,17 @@ def item_fingerprint(item) -> dict[str, Any]:
             if item.HasFilledPolysForLayer(layer):
                 filled[str(layer)] = _polyset_geometry(item.GetFilledPolysList(layer))
         value["filled_geometry"] = filled
-    elif value["class"] == "PAD" and str(value.get("shape")) == "9":
-        polygon = _call(item, "GetCustomShapeAsPolygon")
-        if polygon is not None:
-            value["custom_geometry"] = _polyset_geometry(polygon)
-    elif value["class"] in _TEXT_CLASSES and value["class"] != "PCB_TEXTBOX":
-        # a text's box follows from its text, position, size, angle, justification and font, and
-        # KiCad rounds it differently once the text is turned, so it is left out
-        value.pop("bbox", None)
+    elif value["class"] == "PAD":
+        value["padstack"] = _padstack(item)  # includes custom shapes, per layer
     elif value["class"] in {"PCB_SHAPE", "FP_SHAPE"}:
-        if value.get("shape") != 2:
-            # only arcs have an arc angle; KiCad computes one for other shapes from unused data
-            value.pop("arcangle", None)
+        if value.get("shape") == 2:
+            # KiCad saves an arc as start, mid and end and computes its centre (and from that its
+            # position, radius and angle) on loading, rounded: a saved and reloaded copy can be
+            # 1 nm off. The midpoint, saved as is, also says which way the arc goes.
+            value["mid"] = _point(item.GetArcMid())
+            for derived in ("center", "position", "radius"):
+                value.pop(derived, None)
+        value.pop("arcangle", None)  # derived for arcs; computed from unused data for the rest
         if value.get("shape") != 5:
             # only Bézier curves use control points; KiCad leaves them at (0, 0) on other shapes
             # and does not move them with the item, so they are not part of the geometry
@@ -244,7 +292,7 @@ def item_fingerprint(item) -> dict[str, Any]:
         if polygon is not None and hasattr(polygon, "OutlineCount"):
             value["polygon_geometry"] = _polyset_geometry(polygon)
         shape = value.get("shape")
-        if shape == 2 and not {"center", "arcangle"}.issubset(value):
+        if shape == 2 and not {"start", "mid", "end"}.issubset(value):
             raise FingerprintError(f"unsupported {value['class']} arc geometry")
         if shape == 3 and not {"center", "radius"}.issubset(value):
             raise FingerprintError(f"unsupported {value['class']} circle geometry")
@@ -258,10 +306,10 @@ def item_fingerprint(item) -> dict[str, Any]:
             raise FingerprintError(f"unsupported {value['class']} Bézier geometry")
     required = {
         "FOOTPRINT": {"position", "orientationdegrees", "layers"},
-        "PAD": {"position", "orientationdegrees", "size", "drillsize", "shape", "attribute", "layers"},
+        "PAD": {"position", "orientationdegrees", "size", "drillsize", "shape", "attribute", "layers", "padstack"},
         "PCB_TRACK": {"start", "end", "width", "layer"},
-        "PCB_VIA": {"position", "drill", "width", "viatype", "layers"},
-        "PCB_ARC": {"start", "end", "center", "width", "layer"},
+        "PCB_VIA": {"position", "drill", "width", "viatype", "layers", "padstack"},
+        "PCB_ARC": {"start", "end", "mid", "width", "layer"},
         "ZONE": {"outline_geometry", "layers", "minthickness"},
         "PCB_SHAPE": {"shape", "start", "end", "layer", "width"},
         "PCB_TEXT": {
@@ -299,9 +347,20 @@ def fingerprints_by_uuid(board) -> dict[str, dict[str, Any]]:
 
 
 def semantic_item(fingerprint: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a fingerprint compared exactly. Zone outlines are left out: KiKit crops zones
+    to the board outline in floating point, so they are compared within the outline tolerance
+    instead (verify._verify_zone_outlines)."""
     value = dict(fingerprint)
     value.pop("filled_geometry", None)
+    if value.get("class") == "ZONE":
+        value.pop("outline_geometry", None)
     # KiCad reports some angles in [0, 360) and others (footprint orientation) in (-180, 180]
+    if value.get("class") in {"PCB_SHAPE", "FP_SHAPE"} and value.get("shape") == 1:
+        # KiCad keeps a rectangle's start at its top-left corner and re-sorts the corners when
+        # the rectangle is turned; the rectangle is the same either way
+        (x1, y1), (x2, y2) = value["start"], value["end"]
+        value["start"], value["end"] = [min(x1, x2), min(y1, y2)], [max(x1, x2), max(y1, y2)]
+        value["position"] = value["start"]
     for field in ("orientationdegrees", "textangle"):
         angle = value.get(field)
         if isinstance(angle, (int, float, str)) and not isinstance(angle, bool):
@@ -349,10 +408,7 @@ def _transform_polyset(value: Any, transform: Callable[[int, int], tuple[int, in
 
 
 def _quantized(point: tuple[int, int]) -> tuple[int, int]:
-    return (
-        int(round(point[0] / 10)) * 10,
-        int(round(point[1] / 10)) * 10,
-    )
+    return (int(point[0]), int(point[1]))
 
 
 def _map_geometry(value: dict[str, Any], transform: Callable[[int, int], tuple[int, int]]) -> dict[str, Any]:
@@ -364,22 +420,9 @@ def _map_geometry(value: dict[str, Any], transform: Callable[[int, int], tuple[i
         item = output.get(field)
         if not isinstance(item, list):
             continue
-        if field == "bbox" and len(item) == 4:
-            corners = [
-                transformed(item[0], item[1]),
-                transformed(item[0], item[3]),
-                transformed(item[2], item[1]),
-                transformed(item[2], item[3]),
-            ]
-            output[field] = [
-                min(point[0] for point in corners),
-                min(point[1] for point in corners),
-                max(point[0] for point in corners),
-                max(point[1] for point in corners),
-            ]
-        elif len(item) == 2:
+        if len(item) == 2:
             output[field] = list(transformed(item[0], item[1]))
-    for field in ("outline_geometry", "custom_geometry", "polygon_geometry"):
+    for field in ("outline_geometry", "polygon_geometry"):
         if field in output:
             output[field] = _transform_polyset(output[field], transformed)
     if isinstance(output.get("filled_geometry"), dict):
@@ -397,8 +440,6 @@ def _geometry_min(values: list[dict[str, Any]]) -> tuple[int, int]:
             item = value.get(field)
             if isinstance(item, list) and len(item) == 2:
                 points.append((int(item[0]), int(item[1])))
-            elif isinstance(item, list) and len(item) == 4:
-                points.extend(((int(item[0]), int(item[1])), (int(item[2]), int(item[3]))))
     return (
         min((point[0] for point in points), default=0),
         min((point[1] for point in points), default=0),
@@ -564,31 +605,34 @@ def source_copy_profile(board, source_area_iu, outline_bounds_iu, rotations=(0, 
     multiples of 90), relative to the turned outline's top-left corner."""
     import pcbnew
 
+    from kikit.common import collectEdges, collectFootprints, collectItems, collectZones
+    from kikit.defs import Layer
+    from kikit.panelize import expandRect
+
+    from .kikit_adapter import box_from_bounds
+
+    # The items KiKit's Panel.appendBoard takes, by its own rules: footprints whose origin, zones
+    # whose centroid, and other items whose bounding box lies in the source area grown by the
+    # widest Edge.Cuts line (appendBoard is called with its default tolerance, 0).
+    edge_width = max((edge.GetWidth() for edge in collectEdges(board, Layer.Edge_Cuts)), default=0)
+    area = expandRect(box_from_bounds(source_area_iu), edge_width)
     selected = []
     upright: set[str] = set()  # UUIDs of the texts KiCad keeps upright in the panel
     text_changes: dict[str, float] = {}  # angle change KiKit makes before turning, per UUID
     npth_count = 0
-    for footprint in board.GetFootprints():
-        if not _inside(footprint.GetBoundingBox(), source_area_iu):
-            continue
+    for footprint in collectFootprints(board.GetFootprints(), area):
         items = [footprint] + list(footprint.GetFields()) + list(footprint.Pads()) + [
             item for item in footprint.GraphicalItems() if item.GetLayer() != pcbnew.Edge_Cuts
-        ]
+        ] + list(footprint.Zones())
         selected.extend(items)
         kept, changes = _kikit_text_adjustments(footprint)
         upright |= kept
         text_changes.update(changes)
         npth_count += sum(1 for pad in footprint.Pads() if _is_npth(pad))
-    selected.extend(track for track in board.GetTracks() if _inside(track.GetBoundingBox(), source_area_iu))
+    selected.extend(collectItems(board.GetTracks(), area))
+    selected.extend(_cropped_to_board(zone, board) for zone in collectZones(board.Zones(), area))
     selected.extend(
-        _cropped_to_board(zone, board)
-        for zone in board.Zones()
-        if _intersects(zone.GetBoundingBox(), source_area_iu)
-    )
-    selected.extend(
-        drawing
-        for drawing in board.GetDrawings()
-        if drawing.GetLayer() != pcbnew.Edge_Cuts and _inside(drawing.GetBoundingBox(), source_area_iu)
+        drawing for drawing in collectItems(board.GetDrawings(), area) if drawing.GetLayer() != pcbnew.Edge_Cuts
     )
     fingerprints = [
         _turned_text(item_fingerprint(item), text_changes.get(item_uuid(item), 0.0)) for item in selected

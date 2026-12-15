@@ -9,6 +9,7 @@ from .fingerprint import (
     inventory_board,
     item_fingerprint,
     multiset,
+    semantic_digest,
     semantic_item,
     translated_profile_items,
 )
@@ -31,6 +32,61 @@ def _polygon(value, x: int, y: int):
         for ring in value.get("holes", [])
     ]
     return Polygon(outline, holes)
+
+
+def _zone_area(fingerprint):
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    try:
+        area = unary_union([
+            Polygon(polygon["outline"], polygon["holes"]).buffer(0)
+            for polygon in fingerprint.get("outline_geometry", [])
+        ])
+    except (ValueError, TypeError) as error:
+        raise VerificationError("zone outline cannot be evaluated") from error
+    if area.is_empty:
+        # a zone with no area cannot be told apart from any other empty zone
+        raise VerificationError("zone outline cannot be evaluated")
+    return area
+
+
+def _same_zone_area(expected, actual, tolerance) -> bool:
+    """Whether two zone areas differ only by slivers narrower than the tolerance."""
+    if expected.is_empty or actual.is_empty:
+        return expected.is_empty and actual.is_empty
+    if any(abs(a - b) > tolerance for a, b in zip(expected.bounds, actual.bounds)):
+        return False
+    difference = expected.symmetric_difference(actual)
+    return all(
+        part.is_empty or part.buffer(-tolerance / 2).is_empty
+        for part in getattr(difference, "geoms", [difference])
+    )
+
+
+def _verify_zone_outlines(expected_items, actual_items, tolerance) -> None:
+    """Zone outlines are left out of the exact comparison (semantic_item), because KiKit crops
+    zones to the board outline in floating point. Here each planned zone must match its own saved
+    zone, one to one, among the zones whose other fields are equal: the two areas may differ only
+    by slivers narrower than the outline tolerance."""
+
+    def grouped(items):
+        groups = {}
+        for item in items:
+            if item.get("class") == "ZONE":
+                groups.setdefault(semantic_digest(semantic_item(item)), []).append(_zone_area(item))
+        return groups
+
+    expected, actual = grouped(expected_items), grouped(actual_items)
+    if {key: len(zones) for key, zones in expected.items()} != {key: len(zones) for key, zones in actual.items()}:
+        raise VerificationError("saved zones differ from the planned zones")
+    for key, planned in expected.items():
+        unmatched = list(actual[key])
+        for zone in planned:
+            match = next((index for index, saved in enumerate(unmatched) if _same_zone_area(zone, saved, tolerance)), None)
+            if match is None:
+                raise VerificationError("saved zone outline differs from the planned zone")
+            unmatched.pop(match)
 
 
 def _verify_saved_material(board, plan, page_delta) -> tuple[list[list[str]], list[Any]]:
@@ -445,6 +501,7 @@ def verify_result(root: Path, plan: dict[str, Any], contract: dict[str, Any]) ->
         raise VerificationError(
             "saved output has missing or unclassified geometry or fabrication fields"
         )
+    _verify_zone_outlines(expected_items, list(actual_fingerprints.values()), tolerance)
     saved_components, saved_tab_cuts = _verify_saved_material(board, plan, page_delta)
     packing = plan["packing"]
     if packing["max_width_iu"] is not None and panel_bounds.GetWidth() > packing["max_width_iu"]:

@@ -97,13 +97,25 @@ Still open, not about rotation, each its own change:
 - ~~**Setup digest.**~~ Fixed: the panel now inherits the authority's plot settings (KiKit left
   them at KiCad's defaults), and the authority's setup is digested as the running KiCad saves it,
   so files from older KiCad versions compare fairly. smart-shunt and mu_lna now pass the setup
-  check; they then fail on outline size and on items (via layers, footprint boxes), not yet looked
-  into.
+  check.
 - KiKit can leave tab stubs that touch one board; verification refuses them.
-- **Items on real boards** (smart-shunt, mu_lna): item positions are snapped to 10 nm in the
-  source frame and in the panel frame, which differ by moves that are not multiples of 10 nm;
-  and the expected copy selects items from the exact source area while KiKit uses an enlarged
-  one (edge width plus tolerance), so edge items appear unpredicted.
+- ~~**Items on real boards.**~~ Fixed: the expected copy selects items with KiKit's own rules
+  (footprints by origin, tracks and drawings by box, zones by centroid, in the source area grown
+  by the widest edge line). Positions are no longer snapped to 10 nm. Derived values (boxes, arc
+  centres, radii, angles) are not fingerprinted: arcs carry their midpoint, rectangles are
+  compared with sorted corners, and pads and vias carry their per-layer copper (padstack).
+  Footprint-owned zones are fingerprinted. Zone outlines, which KiKit crops to the board in
+  floating point, are matched one to one as areas within the outline tolerance. smart-shunt,
+  mu_lna, seed-test-3v3d, the example board, mu-ltz, mppt-2420-hc and adrmu6layer pack and
+  verify at all four angles.
+- **Source files from older KiCad versions** (bms-c1): KiCad 10 rewrites a KiCad 9 pad's
+  `"F&B.Cu"` as `"*.Cu"` on saving, so two NPTH pads of J3 compare as changed. The expected copy
+  should be computed from the source as the running KiCad saves it (as the setup digest is).
+- **Not fingerprinted yet** (verification passes such a change; none of these were checked on
+  HEAD either): per-layer pad clearance, zone connection and thermal settings (the PADSTACK
+  getters return `std::optional` pointers SWIG cannot read), backdrill and post-machining,
+  item nets, and the polygon of a text box turned by a non-right angle (whose start and end
+  KiCad leaves in place, so such boards are refused today).
 
 ### 4. Pack modes, `center` and V-cuts in the app
 

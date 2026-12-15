@@ -487,32 +487,57 @@ def _validate_polygon_geometry(value: Any, label: str) -> None:
                 _vector(point, 2, label + " point")
 
 
+def _validate_padstack(value: Any, via: bool = False) -> None:
+    if not isinstance(value, dict) or set(value) != {"mode", "layers"} or type(value["mode"]) is not int:
+        raise ProtocolError("semantic fingerprint padstack has invalid shape")
+    if not isinstance(value["layers"], list) or not value["layers"]:
+        raise ProtocolError("semantic fingerprint padstack needs at least one layer")
+    fields = {"layer", "shape", "size"} if via else {
+        "layer", "shape", "anchorshape", "size", "offset", "delta", "roundrectradiusratio",
+        "chamferrectratio", "chamferpositions",
+    }
+    optional = set() if via else {"custom_geometry"}
+    for entry in value["layers"]:
+        if not isinstance(entry, dict) or not fields <= set(entry) <= fields | optional:
+            raise ProtocolError("semantic fingerprint padstack layer has invalid fields")
+        for field in {"layer", "shape", "anchorshape", "chamferpositions"} & fields:
+            if type(entry[field]) is not int:
+                raise ProtocolError("semantic fingerprint padstack " + field + " has invalid type")
+        for field in {"size", "offset", "delta"} & fields:
+            _vector(entry[field], 2, "semantic fingerprint padstack " + field)
+        for field in {"roundrectradiusratio", "chamferrectratio"} & fields:
+            if type(entry[field]) is not str:
+                raise ProtocolError("semantic fingerprint padstack " + field + " has invalid type")
+        if "custom_geometry" in entry:
+            _validate_polygon_geometry(entry["custom_geometry"], "semantic fingerprint padstack custom geometry")
+
+
 def _validate_fingerprint(value: Any) -> None:
     if not isinstance(value, dict):
         raise ProtocolError("semantic fingerprint must be an object")
     from .fingerprint import SUPPORTED_CLASSES, _VALUE_METHODS, _value_key
 
     allowed = {
-        "class", "layer", "bbox", "layers", "position", "start", "end", "center",
+        "class", "layer", "layers", "position", "start", "end", "center", "mid",
         "bezierc1", "bezierc2", "drillsize", "size", "offset", "outline_geometry", "filled_geometry",
-        "custom_geometry", "polygon_geometry",
+        "polygon_geometry", "padstack",
         *(_value_key(name) for name in _VALUE_METHODS),
     }
     if not set(value).issubset(allowed) or value.get("class") not in SUPPORTED_CLASSES:
         raise ProtocolError("semantic fingerprint has unknown fields or class")
     if type(value.get("class")) is not str or type(value.get("layer")) is not int:
         raise ProtocolError("semantic fingerprint class/layer has invalid type")
-    if "bbox" in value or value["class"] not in {"PCB_TEXT", "PCB_FIELD", "FP_TEXT"}:
-        _vector(value.get("bbox"), 4, "semantic fingerprint bbox")
     if "layers" in value:
         if not isinstance(value["layers"], list) or any(type(item) is not int for item in value["layers"]):
             raise ProtocolError("semantic fingerprint layers have invalid type")
-    for field in ("position", "start", "end", "center", "drillsize", "size", "offset", "bezierc1", "bezierc2"):
+    for field in ("position", "start", "end", "center", "mid", "drillsize", "size", "offset", "bezierc1", "bezierc2"):
         if field in value:
             _vector(value[field], 2, "semantic fingerprint " + field)
-    for field in ("outline_geometry", "custom_geometry", "polygon_geometry"):
+    for field in ("outline_geometry", "polygon_geometry"):
         if field in value:
             _validate_polygon_geometry(value[field], "semantic fingerprint " + field)
+    if "padstack" in value:
+        _validate_padstack(value["padstack"], via=value.get("class") == "PCB_VIA")
     if "filled_geometry" in value:
         if not isinstance(value["filled_geometry"], dict):
             raise ProtocolError("semantic fingerprint filled geometry must be an object")
@@ -522,10 +547,10 @@ def _validate_fingerprint(value: Any) -> None:
             _validate_polygon_geometry(geometry, "semantic fingerprint filled geometry")
     required = {
         "FOOTPRINT": {"position", "orientationdegrees", "layers"},
-        "PAD": {"position", "orientationdegrees", "size", "drillsize", "shape", "attribute", "layers"},
+        "PAD": {"position", "orientationdegrees", "size", "drillsize", "shape", "attribute", "layers", "padstack"},
         "PCB_TRACK": {"start", "end", "width", "layer"},
-        "PCB_VIA": {"position", "drill", "width", "viatype", "layers"},
-        "PCB_ARC": {"start", "end", "center", "width", "layer"},
+        "PCB_VIA": {"position", "drill", "width", "viatype", "layers", "padstack"},
+        "PCB_ARC": {"start", "end", "mid", "width", "layer"},
         "ZONE": {"outline_geometry", "layers", "minthickness"},
         "PCB_SHAPE": {"shape", "start", "end", "layer", "width"},
         "PCB_TEXT": {"text", "position", "layer", "textwidth", "textheight", "textthickness", "textangle", "linespacing", "mirrored", "bold", "italic", "knockout", "horizjustify", "vertjustify"},
@@ -573,7 +598,7 @@ def _validate_fingerprint(value: Any) -> None:
     if value["class"] in {"PCB_SHAPE", "FP_SHAPE"}:
         shape = value.get("shape")
         shape_requirements: dict[int, set[str]] = {
-            2: {"center", "arcangle"},
+            2: {"start", "mid", "end"},
             3: {"center", "radius"},
             4: {"polygon_geometry"},
             5: {"bezierc1", "bezierc2"},
