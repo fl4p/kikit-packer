@@ -17,7 +17,7 @@ from .command import child_argv
 from .companions import project_authority_profile
 from .fingerprint import source_copy_profile
 from .geometry import ORIGIN_FOR_ROTATION
-from .inspect import inspect_board, validate_authority
+from .inspect import inspect_board, load_as_saved, validate_authority
 from .manifest import build_manifest
 from .packing import PackingResult, PlanningError, legacy_optimal_pack, plan_v1
 from .protocol import append_event, atomic_write_json, digest, file_sha256
@@ -195,8 +195,6 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             if cancel_event is not None and cancel_event.is_set():
                 raise RunError("planning cancelled", 130)
             inspections[source.source_id] = inspect_board(root / source.board.relative, source.source_id)
-        import pcbnew
-
         authority_source = by_original[project.panel.authority.board.resolve()]
         authority_inspection = inspections[authority_source.source_id]
         source_inspections = [inspections[by_original[board.board.resolve()].source_id] for board in project.boards]
@@ -271,7 +269,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 continue  # a reference-only authority is not placed
             inspection = inspections[source.source_id]
             left, top, right, bottom = inspection.copper_bounds_iu
-            source_board = pcbnew.LoadBoard(str(root / source.board.relative))
+            source_board = load_as_saved(root / source.board.relative)
             copy_profiles[source.source_id] = source_copy_profile(
                 source_board,
                 [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM],

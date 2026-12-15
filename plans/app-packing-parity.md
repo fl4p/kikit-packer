@@ -108,9 +108,10 @@ Still open, not about rotation, each its own change:
   floating point, are matched one to one as areas within the outline tolerance. smart-shunt,
   mu_lna, seed-test-3v3d, the example board, mu-ltz, mppt-2420-hc and adrmu6layer pack and
   verify at all four angles.
-- **Source files from older KiCad versions** (bms-c1): KiCad 10 rewrites a KiCad 9 pad's
-  `"F&B.Cu"` as `"*.Cu"` on saving, so two NPTH pads of J3 compare as changed. The expected copy
-  should be computed from the source as the running KiCad saves it (as the setup digest is).
+- ~~**Source files from older KiCad versions.**~~ Fixed: KiCad 10 rewrites a KiCad 9 pad's
+  `"F&B.Cu"` as `"*.Cu"` on saving, so bms-c1's NPTH pads compared as changed. The expected copy
+  now comes from the source as the running KiCad saves and reloads it
+  (`inspect.load_as_saved`, about 0.1 s on a 3 MB board). bms-c1 packs at all four angles.
 - **Not fingerprinted yet** (verification passes such a change; none of these were checked on
   HEAD either): per-layer pad clearance, zone connection and thermal settings (the PADSTACK
   getters return `std::optional` pointers SWIG cannot read), backdrill and post-machining,

@@ -511,6 +511,30 @@ def test_real_board_quirks_are_verified_at_all_angles(tmp_path: Path):
     assert process.returncode == 0, process.stderr
 
 
+def test_source_saved_by_older_kicad_is_verified(tmp_path: Path):
+    """KiCad 9 wrote a through-hole pad on both outer layers as "F&B.Cu"; KiCad 10 loads that as
+    F.Cu and B.Cu but saves it as "*.Cu", so the saved panel differs from the loaded source."""
+    source_text = (FIXTURES / "semantic-rich.kicad_pcb").read_text()
+    pad_layers = '(drill 1)\n\t\t\t(layers "*.Cu" "*.Mask")'
+    assert source_text.count(pad_layers) == 1
+    source = tmp_path / "older.kicad_pcb"
+    source.write_text(source_text.replace(pad_layers, '(drill 1)\n\t\t\t(layers "F&B.Cu" "*.Mask")'))
+    output = tmp_path / "older-panel.kicad_pcb"
+    data = project(output, single=True)
+    data["panel"]["authority"]["board"] = str(source)
+    data["boards"][0]["board"] = str(source)
+    project_path = tmp_path / "older.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    process = subprocess.run(
+        [sys.executable, "-m", "kikit_packer", "pack", str(project_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+
+
 def _assert_saved_mutation_rejected(
     tmp_path: Path, mutate, source_path: Path = FIXTURES / "semantic-rich.kicad_pcb", match: str = "geometry or fabrication"
 ):

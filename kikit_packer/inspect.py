@@ -21,6 +21,21 @@ def _saved_setup_digest(board) -> str:
         return parse_setup_digest(resaved)
 
 
+def load_as_saved(path: Path):
+    """The board as the running KiCad saves it, loaded back. KiCad upgrades older files on
+    saving (a KiCad 9 pad on "F&B.Cu" is written as "*.Cu"), and the panel is such a save, so
+    the copy expected in it must come from the same round trip."""
+    import pcbnew
+
+    board = pcbnew.LoadBoard(str(path))
+    if board is None:
+        raise RuntimeError(f"pcbnew could not load {path}")
+    with tempfile.TemporaryDirectory(prefix="kikit-packer-resave-") as directory:
+        resaved = Path(directory) / Path(path).name
+        board.Save(str(resaved))
+        return pcbnew.LoadBoard(str(resaved))
+
+
 def inspect_board(path: Path, source_id: str) -> BoardInspection:
     import pcbnew
     from kikit.panelize import findBoardBoundingBox
