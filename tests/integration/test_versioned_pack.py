@@ -1365,10 +1365,14 @@ def _titled_boards(pcbnew, directory: Path):
     return main, long
 
 
-@pytest.mark.parametrize("merge", [True, False, "broken project"])
+@pytest.mark.parametrize("merge", [True, False, "undefined variable", "broken project"])
 def test_panel_title_lists_the_boards(tmp_path: Path, merge):
     pcbnew = pytest.importorskip("pcbnew")
     main, long = _titled_boards(pcbnew, tmp_path)
+    if merge == "undefined variable":
+        settings = json.loads((tmp_path / "long.kicad_pro").read_text())
+        settings["text_variables"] = {}
+        (tmp_path / "long.kicad_pro").write_text(json.dumps(settings))
     if merge == "broken project":
         (tmp_path / "long.kicad_pro").write_text("{not json")
     output = tmp_path / "panel.kicad_pcb"
@@ -1379,13 +1383,19 @@ def test_panel_title_lists_the_boards(tmp_path: Path, merge):
     if not merge:
         data["panel"]["merge_board_titles"] = False
     process = _pack(tmp_path, data)
+    if merge == "broken project":
+        # KiKit reads every board's project to carry its net classes over
+        assert process.returncode == 3, process.stderr
+        assert "project file of" in process.stderr and "cannot be read as JSON" in process.stderr
+        assert not output.exists()
+        return
     assert process.returncode == 0, process.stderr
     block = pcbnew.LoadBoard(str(output)).GetTitleBlock()
     codes = [item["code"] for item in json.loads(Path(str(output) + ".panel.json").read_text())["diagnostics"]]
-    if merge == "broken project":
+    if merge == "undefined variable":
         # as in the plugin, the variable stays; the run says why
         assert (block.GetTitle(), block.GetRevision()) == ("Main-3 + 2x ${LONG_NAME}-B", "")
-        assert {"TITLE_PROJECT_UNREADABLE", "TITLE_VARIABLE_UNRESOLVED"} <= set(codes)
+        assert "TITLE_VARIABLE_UNRESOLVED" in codes
     elif merge:
         assert (block.GetTitle(), block.GetRevision()) == ("Main-3 + 2x Long board-B", "")
         assert not any(code.startswith("TITLE_") for code in codes)
@@ -1401,3 +1411,148 @@ def test_saved_title_mutation_is_rejected(tmp_path: Path):
         board.SetTitleBlock(block)
 
     _assert_saved_mutation_rejected(tmp_path, mutate, match="output title block differs from the plan")
+
+
+def _boards_with_projects(pcbnew, directory: Path):
+    """main (the authority) and long, each with its own project; long has two nets, a Power
+    class in its project for one of them, and a silkscreen text using one of its variables."""
+    main, long = directory / "main.kicad_pcb", directory / "long.kicad_pcb"
+    shutil.copyfile(EXAMPLE / "safe/main.kicad_pcb", main)
+    board = pcbnew.LoadBoard(str(EXAMPLE / "safe/long.kicad_pcb"))
+    box = board.GetBoardEdgesBoundingBox()
+    for index, name in enumerate(("/PWR", "/SIG")):
+        net = pcbnew.NETINFO_ITEM(board, name)
+        board.Add(net)
+        track = pcbnew.PCB_TRACK(board)
+        y = box.GetTop() + (index + 1) * box.GetHeight() // 3
+        track.SetStart(pcbnew.VECTOR2I(box.GetLeft() + pcbnew.FromMM(2), y))
+        track.SetEnd(pcbnew.VECTOR2I(box.GetLeft() + pcbnew.FromMM(6), y))
+        track.SetWidth(pcbnew.FromMM(0.3))
+        track.SetLayer(pcbnew.F_Cu)
+        track.SetNet(net)
+        board.Add(track)
+    text = pcbnew.PCB_TEXT(board)
+    text.SetText("${LONG_NAME}")
+    text.SetLayer(pcbnew.F_SilkS)
+    text.SetPosition(box.GetCenter())
+    board.Add(text)
+    board.Save(str(long))
+    settings = json.loads((EXAMPLE / "long.kicad_pro").read_text())
+    (directory / "main.kicad_pro").write_text(json.dumps(settings, indent=2))
+    power = dict(settings["net_settings"]["classes"][0], name="Power", clearance=0.3)
+    settings["net_settings"]["classes"].append(power)
+    settings["net_settings"]["netclass_patterns"] = [{"netclass": "Power", "pattern": "/PWR"}]
+    settings["text_variables"] = {"LONG_NAME": "Long board"}
+    (directory / "long.kicad_pro").write_text(json.dumps(settings, indent=2))
+    data = project(directory / "panel.kicad_pcb")
+    data["panel"]["authority"]["board"] = str(main)
+    data["boards"][0]["board"] = str(main)
+    data["boards"][1]["board"] = str(long)
+    return data
+
+
+def test_every_board_keeps_its_net_classes(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    data = _boards_with_projects(pcbnew, tmp_path)
+    process = _pack(tmp_path, data)
+    assert process.returncode == 0, process.stderr
+    settings = json.loads((tmp_path / "panel.kicad_pro").read_text())["net_settings"]
+    classes = {item["name"]: item for item in settings["classes"]}
+    patterns = {(item["netclass"], item["pattern"]) for item in settings["netclass_patterns"]}
+    for copy_index in (1, 2):  # main is copy 0, long copies 1 and 2
+        assert float(classes[f"Board_{copy_index}-Power"]["clearance"]) == 0.3
+        assert (f"Board_{copy_index}-Power", f"Board_{copy_index}-/PWR") in patterns
+        assert (f"Board_{copy_index}-Default", f"Board_{copy_index}-/SIG") in patterns
+    texts = {item.GetText() for item in pcbnew.LoadBoard(str(tmp_path / "panel.kicad_pcb")).GetDrawings() if item.GetClass() == "PCB_TEXT"}
+    assert "Long board" in texts  # baked with long's own project
+
+
+def _assert_saved_project_mutation_rejected(tmp_path: Path, mutate, match: str):
+    pcbnew = pytest.importorskip("pcbnew")
+    from kikit_packer.config import load_project
+    from kikit_packer.plugin_child import run
+    from kikit_packer.protocol import atomic_write_json, file_sha256, load_json
+    from kikit_packer.runner import prepare_run
+    from kikit_packer.verify import VerificationError, verify_result
+
+    data = _boards_with_projects(pcbnew, tmp_path)
+    data["panel"]["post"]["verify_refill_areas"] = False
+    project_path = tmp_path / "mutated.yaml"
+    project_path.write_text(cast(str, yaml.safe_dump(data, sort_keys=False)))
+    root = None
+    try:
+        root, plan, contract = prepare_run(load_project(project_path))
+        run(root / "run-contract.json")
+        staged = (root / contract["staged_output"]).with_suffix(".kicad_pro")
+        settings = json.loads(staged.read_text())
+        mutate(settings)
+        staged.write_text(json.dumps(settings, indent=2))
+        result_path = root / contract["plugin_result_path"]
+        result = load_json(result_path)
+        for artifact in result["artifacts"]:
+            artifact["sha256"] = file_sha256(root / artifact["path"])
+        atomic_write_json(result_path, result)
+        with pytest.raises(VerificationError, match=match):
+            verify_result(root, plan, contract)
+    finally:
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _power_class(settings, name="Board_1-Power"):
+    return next(item for item in settings["net_settings"]["classes"] if item["name"] == name)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        (lambda s: _power_class(s).update(clearance=0.1), "net classes differ"),
+        (lambda s: s["net_settings"]["classes"].remove(_power_class(s, "Board_2-Power")), "net classes differ"),
+        (lambda s: s["net_settings"]["netclass_patterns"].remove({"netclass": "Board_1-Power", "pattern": "Board_1-/PWR"}), "netclass patterns differ"),
+        (lambda s: s["net_settings"]["netclass_patterns"].append({"netclass": "Board_1-Power", "pattern": "Board_1-/SIG"}), "netclass patterns differ"),
+        (lambda s: s["net_settings"].update(netclass_assignments={"Board_1-/SIG": ["Board_1-Power"]}), "netclass assignments differ"),
+        (lambda s: s["board"]["design_settings"]["rules"].update(min_clearance=0.05), "design settings differ"),
+        (lambda s: s.update(text_variables={"LONG_NAME": "other"}), "text variables differ"),
+    ],
+)
+def test_saved_project_mutations_are_rejected(tmp_path: Path, mutation, match):
+    _assert_saved_project_mutation_rejected(tmp_path, mutation, match)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("long without net classes", "has no usable net classes"),
+        ("long without Default", "has no usable net classes"),
+        ("main without rule severities", "no design settings, rule severities or net classes"),
+    ],
+)
+def test_incomplete_project_is_refused_before_packing(tmp_path: Path, change, message):
+    pcbnew = pytest.importorskip("pcbnew")
+    data = _boards_with_projects(pcbnew, tmp_path)
+    name = "main" if change.startswith("main") else "long"
+    path = tmp_path / f"{name}.kicad_pro"
+    settings = json.loads(path.read_text())
+    if change == "long without net classes":
+        del settings["net_settings"]
+    elif change == "long without Default":
+        settings["net_settings"]["classes"] = [item for item in settings["net_settings"]["classes"] if item["name"] != "Default"]
+    else:
+        del settings["board"]["design_settings"]["rule_severities"]
+    path.write_text(json.dumps(settings))
+    process = _pack(tmp_path, data)
+    assert process.returncode == 3, process.stderr
+    assert message in process.stderr
+    assert not (tmp_path / "panel.kicad_pcb").exists()
+
+
+def test_dropped_net_classes_are_warned_about(tmp_path: Path):
+    pcbnew = pytest.importorskip("pcbnew")
+    data = _boards_with_projects(pcbnew, tmp_path)
+    (tmp_path / "main.kicad_pro").unlink()  # KiKit then transfers no board's net classes
+    data["panel"]["post"]["verify_refill_areas"] = False
+    process = _pack(tmp_path, data)
+    assert process.returncode == 0, process.stderr
+    manifest = json.loads((tmp_path / "panel.kicad_pcb.panel.json").read_text())
+    dropped = [item for item in manifest["diagnostics"] if item["code"] == "BOARD_NET_CLASSES_DROPPED"]
+    assert [Path(item["context"]["board"]).name for item in dropped] == ["long.kicad_pcb"]

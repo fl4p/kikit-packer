@@ -66,7 +66,8 @@ def snapshot_sources(
             companion = original.with_suffix(suffix)
             if not companion.exists():
                 companions[suffix] = None
-            elif original == authority:
+            elif original == authority or suffix == ".kicad_pro":
+                # every board's project: KiKit carries its net classes into the panel
                 companions[suffix] = _copy_verified(companion, directory / companion.name, staging_root)
             else:
                 companions[suffix] = None

@@ -174,9 +174,9 @@ the hash of the project used, and the expected title block: the authority's, wit
 title and an empty revision. `SuppliedPlanPlugin` sets it; verification checks that the plan's
 block follows from the authority's block and the labels, and that the saved block is that one.
 Verification also re-derives each label that uses no text variable from its board's inspected
-title block, and checks that the authority's label used the snapshot's project. A project file
-that cannot be read, or a variable it does not define, keeps the variable in the title as in the
-plugin, with a warning (`TITLE_PROJECT_UNREADABLE`, `TITLE_VARIABLE_UNRESOLVED`). A board
+title block, and checks that the authority's label used the snapshot's project. A variable its
+project does not define stays in the title as in the plugin, with a warning
+(`TITLE_VARIABLE_UNRESOLVED`); a project file that is not valid JSON stops the run (see below). A board
 without a title is listed by its file name (the plugin uses its name in the `.yaml`). The
 manifest records the title block. `project_digest` now also covers `pack`, `center` (left out
 in step 4) and `merge_board_titles`, but not the labels (`${CURRENT_DATE}` would change it daily).
@@ -184,6 +184,31 @@ Legacy list-format projects accept `merge_board_titles` at the top level, as the
 Existing projects get a new panel title by default: record that in the changelog. The GUI runs
 and saves through a project it builds itself, which leaves out `merge_board_titles` (like `pack`
 and `center`), so a project set to `false` gets a merged title when run from the GUI until step 6.
+
+Found after this step, older than it and fixed on its own: **every real project was refused.**
+The authority check hashed almost the whole `.kicad_pro`, but KiKit's panel project is a new one
+KiCad writes, into which KiKit copies only the authority's design settings and text variables and
+each board's net classes, renamed per copy (`transferProjectSettings`, `_inheritNetClasses`). On
+the five real boards with a project, schematic and ERC settings, sheets, last paths and format
+versions all differed, and the per-net patterns KiKit adds failed the check. Also, only the
+authority's project was snapshotted, so KiKit dropped every other board's net classes. Now every
+board's `.kicad_pro` is snapshotted beside it; the plan predicts the five carried-over sections
+with KiKit's own code, starting from a project the running KiCad creates; and both sides are
+compared as KiCad loads and saves them (KiCad adds its current defaults to older projects when it
+refills the panel, and drops duplicate patterns). Pattern order is ignored (KiKit lists them from
+a set). DRC exclusions are not compared (KiKit moves them with the boards). The expected copy of
+each board now has its texts baked with KiKit's `bakeTextVars` against its title block and
+project when `bake_text` is on; before, a text with a variable such as `${REVISION}` was refused.
+smart-shunt and bms-c1 (one copy) and seed-test-3v3d, mu-ltz and adrmu6layer (two copies) now
+pack with their projects, also with V-cuts and a reference-only authority. A board project without
+usable net classes, or an authority project without rule severities (KiKit then silently
+transfers nothing), stops the run before packing; an authority without a project warns for each
+board whose own net classes are dropped. `project_digest` now covers every board's project.
+Still open: a board's own `.kicad_dru` is not read (custom rules come from the authority only);
+with `verify_refill_areas`, mu-ltz is refused because its saved zone fills are stale; a text
+whose baked form reaches more than 1 mm past its board's copper is left out by KiKit's item
+selection, and the expected copy (selected the same way) expects that, so it passes unnoticed
+(before, any text with a variable was refused).
 
 ### 6. GUI
 

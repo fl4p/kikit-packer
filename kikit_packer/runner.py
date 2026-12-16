@@ -1,4 +1,3 @@
-import json
 import os
 import secrets
 import shutil
@@ -15,7 +14,7 @@ from typing import Any, Optional
 
 from .artifacts import ArtifactError, manifest_path, promote
 from .command import child_argv
-from .companions import project_authority_profile
+from .companions import CompanionError, expected_panel_project, has_own_net_classes, load_project_file
 from .diagnostics import Diagnostic, warning
 from .fingerprint import source_copy_profile
 from .geometry import ORIGIN_FOR_ROTATION, rotate_box_in_area
@@ -122,25 +121,45 @@ def _snapshot_record(root: Path, source: SnapshotSource, inspection) -> dict[str
     }
 
 
-def _title_project(source) -> tuple[Optional[Path], Optional[Diagnostic]]:
-    """The project file a board's title is expanded against: the authority's snapshot copy, or
-    the .kicad_pro beside any other board (not snapshotted, since appending ignores it)."""
-    if source.kicad_pro is not None:
-        return None, None  # the caller uses the snapshot
-    companion = source.board.original.with_suffix(".kicad_pro")
-    if not companion.exists():
-        return None, None
+def _expected_panel_project(
+    project, root: Path, snapshots, authority_source, instance_inputs
+) -> tuple[Optional[dict[str, Any]], list[Diagnostic]]:
+    """The sections of the panel's .kicad_pro that verification checks (companions.py), or None
+    when the authority has no project (KiKit then transfers nothing into the panel's, and the
+    boards' own net classes are lost: warned about)."""
+    if authority_source.kicad_pro is None:
+        placed = {source_id for _instance_id, source_id, *_ in instance_inputs}
+        return None, [
+            warning(
+                "BOARD_NET_CLASSES_DROPPED",
+                f"/sources/{source.source_id}",
+                "the authority has no project, so this board's net classes do not reach the panel",
+                board=str(source.board.original),
+            )
+            for source in snapshots
+            if source.source_id in placed
+            and source.kicad_pro is not None
+            and has_own_net_classes(root / source.kicad_pro.relative)
+        ]
+    import pcbnew
+
+    boards: dict[str, Any] = {}
+
+    def board(source):
+        if source.source_id not in boards:
+            boards[source.source_id] = pcbnew.LoadBoard(str(root / source.board.relative))
+        return boards[source.source_id]
+
+    by_id = {source.source_id: source for source in snapshots}
     try:
-        json.loads(companion.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        return None, warning(
-            "TITLE_PROJECT_UNREADABLE",
-            f"/sources/{source.source_id}",
-            "the board's project file cannot be read; its title is used without its text variables",
-            project=str(companion),
-            error=str(exc),
-        )
-    return companion, None
+        return expected_panel_project(
+            root / authority_source.kicad_pro.relative,
+            board(authority_source) if project.panel.authority.reference_only else None,
+            [board(by_id[source_id]) for _instance_id, source_id, *_ in instance_inputs],
+            project.panel.layout.rename_net,
+        ), []
+    except CompanionError as exc:
+        raise RunError(str(exc), 3) from exc
 
 
 def _panel_title_block(project, root: Path, by_original, inspections, authority_inspection) -> tuple[dict[str, Any], list[Diagnostic]]:
@@ -157,12 +176,7 @@ def _panel_title_block(project, root: Path, by_original, inspections, authority_
     for row_index, board in enumerate(project.boards, 1):
         source = by_original[board.board.resolve()]
         if source.source_id not in expanded:
-            if source.kicad_pro is not None:
-                project_file: Optional[Path] = root / source.kicad_pro.relative
-            else:
-                project_file, problem = _title_project(source)
-                if problem is not None:
-                    diagnostics.append(problem)
+            project_file = None if source.kicad_pro is None else root / source.kicad_pro.relative
             workdir = root / "titles" / source.source_id
             stem = source.board.original.stem
             block = inspections[source.source_id].title_block
@@ -303,6 +317,12 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
             root,
         )
         by_original = {source.board.original.resolve(): source for source in snapshots}
+        for source in snapshots:
+            if source.kicad_pro is not None:
+                try:
+                    load_project_file(root / source.kicad_pro.relative)
+                except CompanionError as exc:
+                    raise RunError(f"project file of {source.board.original} cannot be used: {exc}", 3) from exc
         inspections = {}
         for source in snapshots:
             if cancel_event is not None and cancel_event.is_set():
@@ -388,7 +408,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 continue  # a reference-only authority is not placed
             inspection = inspections[source.source_id]
             left, top, right, bottom = inspection.copper_bounds_iu
-            source_board = load_as_saved(root / source.board.relative)
+            source_board = load_as_saved(root / source.board.relative, bake=project.panel.layout.bake_text)
             copy_profiles[source.source_id] = source_copy_profile(
                 source_board,
                 [left - IU_PER_MM, top - IU_PER_MM, right + IU_PER_MM, bottom + IU_PER_MM],
@@ -423,6 +443,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 "expected_inventory": _inventory_at(copy_profiles[source_id], rotation),
                 "coercions": coercions,
             })
+        panel_project, project_diagnostics = _expected_panel_project(project, root, snapshots, authority_source, instance_inputs)
         title_block, title_diagnostics = _panel_title_block(project, root, by_original, inspections, authority_inspection)
         settings = _project_settings(project)
         sources = [_snapshot_record(root, source, inspections[source.source_id]) for source in snapshots]
@@ -439,9 +460,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 "kicad_pro": {
                     "present": authority_source.kicad_pro is not None,
                     "sha256": None if authority_source.kicad_pro is None else authority_source.kicad_pro.sha256,
-                    "authority_profile": None
-                    if authority_source.kicad_pro is None
-                    else project_authority_profile(root / authority_source.kicad_pro.relative),
+                    "authority_profile": panel_project,
                 },
                 "kicad_dru": {"present": authority_source.kicad_dru is not None, "sha256": None if authority_source.kicad_dru is None else authority_source.kicad_dru.sha256},
             },
@@ -474,7 +493,9 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 )
             },
             "rows": row_identities,
-            "sources": [(item["source_id"], item["sha256"]) for item in sources],
+            "sources": [
+                (item["source_id"], item["sha256"], item["companions"]["kicad_pro"]["sha256"]) for item in sources
+            ],
             "authority": authority,
             "max_width_iu": max_width,
             "max_height_iu": max_height,
@@ -510,6 +531,7 @@ def prepare_run(project, candidate_limit: int = 1_048_576, cancel_event=None) ->
                 + [diagnostic.to_dict() for diagnostic in compatibility_diagnostics]
                 + [diagnostic.to_dict() for diagnostic in project.diagnostics]
                 + [diagnostic.to_dict() for diagnostic in title_diagnostics]
+                + [diagnostic.to_dict() for diagnostic in project_diagnostics]
             ),
         }
         from .plugin_child import complete_raw_preset

@@ -106,6 +106,15 @@ layer set, thickness, and board setup. Set `reference_only: true` for an unplace
 A lower-layer authority is rejected. Mixed layer sets or thicknesses require their explicit
 acknowledgements; incompatible explicit stackups are rejected.
 
+The panel's project (`.kicad_pro`) gets the authority's design rules and text variables, and every
+board's net classes, renamed per copy like its nets (`Board_1-Power`), as KiKit makes them. Each
+board's own `.kicad_pro` is read for this, so every one must be valid JSON with
+`net_settings.classes` holding a `Default` class (KiCad writes one). Verification checks these
+parts of the saved project as KiCad loads them; the rest is KiCad's for a new project. If the
+authority has no `.kicad_pro`, the panel gets KiCad's defaults and no board's net classes; the run
+warns (`BOARD_NET_CLASSES_DROPPED`) for each board that had its own.
+Custom rules (`.kicad_dru`) come from the authority only.
+
 `margin_mm` is packing padding retained for compatibility, not a guaranteed pairwise clearance.
 The default cut mode is `none`; mousebite drilling is an explicit choice.
 

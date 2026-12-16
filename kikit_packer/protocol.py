@@ -199,12 +199,21 @@ def _validate_companions(value: Any, label: str, authority: bool) -> None:
                 raise ProtocolError(f"{label}.{kind}.{field} has invalid type")
             if field == "sha256" and record[field] is not None:
                 _hash(record[field], f"{label}.{kind}")
+        if "authority_profile" in record and (record["authority_profile"] is None) == record["present"]:
+            raise ProtocolError(f"{label}.kicad_pro.authority_profile must be given exactly when the project is present")
         if "authority_profile" in record and record["authority_profile"] is not None:
             profile = record["authority_profile"]
             if not isinstance(profile, dict):
                 raise ProtocolError(f"{label}.kicad_pro.authority_profile must be an object")
-            _require(profile, {"base_sha256": str, "net_classes": list, "netclass_assignments": dict})
-            _hash(profile["base_sha256"], f"{label}.kicad_pro authority base")
+            _require(profile, {"sections": dict})
+            from .companions import SECTIONS
+
+            if set(profile["sections"]) != set(SECTIONS):
+                raise ProtocolError(f"{label}.kicad_pro.authority_profile sections mismatch")
+            for name, value in profile["sections"].items():
+                if type(value) is not str:
+                    raise ProtocolError(f"{label}.kicad_pro.authority_profile.{name} must be a hash")
+                _hash(value, f"{label}.kicad_pro {name}")
 
 
 def _validate_project(value: Any) -> None:

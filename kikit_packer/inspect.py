@@ -22,15 +22,21 @@ def _saved_setup_digest(board) -> str:
         return parse_setup_digest(resaved)
 
 
-def load_as_saved(path: Path):
+def load_as_saved(path: Path, bake: bool = False):
     """The board as the running KiCad saves it, loaded back. KiCad upgrades older files on
     saving (a KiCad 9 pad on "F&B.Cu" is written as "*.Cu"), and the panel is such a save, so
-    the copy expected in it must come from the same round trip."""
+    the copy expected in it must come from the same round trip. With `bake`, text variables in
+    the board's texts are expanded first, as KiKit's appendBoard(bakeText=True) does, against
+    the board's title block and the project beside it."""
     import pcbnew
 
     board = pcbnew.LoadBoard(str(path))
     if board is None:
         raise RuntimeError(f"pcbnew could not load {path}")
+    if bake:
+        from kikit.panelize import bakeTextVars
+
+        bakeTextVars(board)
     with tempfile.TemporaryDirectory(prefix="kikit-packer-resave-") as directory:
         resaved = Path(directory) / Path(path).name
         board.Save(str(resaved))
