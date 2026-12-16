@@ -199,6 +199,11 @@ kikit-packer gui [project.yaml]
 The UI edits board rows and panel settings, validates and previews the immutable packing plan,
 generates in a worker, supports cancellation, and opens the promoted board in KiCad.
 
+Each board row has Rotate and Allow rotation; the panel settings include the cut mode (with
+V-cuts), Pack (`auto` leaves `pack` out, so it follows the cut mode), Center and the merged panel
+title. With V-cuts, the preview draws the cut lines the packer expects. Settings the UI does not
+show (`layout`, and `post` apart from the mill radius) are kept as loaded.
+
 ## KiKit plugin
 
 The plugin is loaded by path from a source checkout; installing the package is not required. It takes

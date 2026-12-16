@@ -5,11 +5,13 @@ from typing import Any
 import wx
 
 from ..geometry import planned_substrate_bounds
+from ..packcore import predicted_vcuts
 
 _BACKGROUND = wx.Colour(18, 21, 24)
 _BOARD_FILL = wx.Colour(24, 74, 49)
 _BOARD_EDGE = wx.Colour(104, 205, 151)
 _PACKING_EDGE = wx.Colour(69, 112, 143)
+_VCUT = wx.Colour(232, 170, 64)
 _TEXT = wx.Colour(230, 236, 240)
 _MUTED_TEXT = wx.Colour(145, 158, 166)
 _PADDING = 34
@@ -58,8 +60,28 @@ def preview_instances(plan: dict[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
-def preview_world_bounds(plan: dict[str, Any], instances: list[dict[str, Any]]) -> list[int]:
-    points = []
+def preview_vcuts(plan: dict[str, Any], instances: list[dict[str, Any]]) -> list[list[int]]:
+    """The V-cut lines the plan expects, [x0, y0, x1, y1] each, across the whole panel: one
+    along every board edge that faces another board, moved `offset_mm` into that board (the
+    packer's prediction, packcore.predicted_vcuts; the app has no frame)."""
+    cuts = plan["resolved_settings"]["project"]["cuts"]
+    if cuts["mode"] != "vcuts" or not instances:
+        return []
+    rects = [instance["substrate_bounds"] for instance in instances]
+    offset = round(float(cuts["offset_mm"]) * _IU_PER_MM)
+    reach = 3 * _IU_PER_MM  # KiKit draws each cut 3 mm past the panel on both sides
+    left = min(rect[0] for rect in rects) - reach
+    top = min(rect[1] for rect in rects) - reach
+    right = max(rect[2] for rect in rects) + reach
+    bottom = max(rect[3] for rect in rects) + reach
+    lines = []
+    for axis, coord in sorted(predicted_vcuts(rects, (False, False), offset)):
+        lines.append([coord, top, coord, bottom] if axis == "x" else [left, coord, right, coord])
+    return lines
+
+
+def preview_world_bounds(plan: dict[str, Any], instances: list[dict[str, Any]], lines=()) -> list[int]:
+    points = [(line[0], line[1]) for line in lines] + [(line[2], line[3]) for line in lines]
     packing = plan["packing"]["bounds_iu"]
     points.extend(((int(packing[0]), int(packing[1])), (int(packing[2]), int(packing[3]))))
     for instance in instances:
@@ -102,6 +124,7 @@ class Preview(wx.Panel):
         self.SetBackgroundColour(_BACKGROUND)
         self.plan = None
         self.instances = []
+        self.vcuts = []
         self.world_bounds = None
         self.scale = 1.0
         self.fit_scale = 1.0
@@ -119,7 +142,8 @@ class Preview(wx.Panel):
     def set_plan(self, plan):
         self.plan = plan
         self.instances = [] if plan is None else preview_instances(plan)
-        self.world_bounds = None if plan is None else preview_world_bounds(plan, self.instances)
+        self.vcuts = [] if plan is None else preview_vcuts(plan, self.instances)
+        self.world_bounds = None if plan is None else preview_world_bounds(plan, self.instances, self.vcuts)
         self.fit()
         self.Refresh()
 
@@ -149,7 +173,10 @@ class Preview(wx.Panel):
         )
 
     def _paint(self, _event):
-        dc = wx.AutoBufferedPaintDC(self)
+        self.draw(wx.AutoBufferedPaintDC(self), self.GetClientSize())
+
+    def draw(self, dc, size):
+        """Draw the preview into `dc` (a window or a bitmap) of `size` (width, height)."""
         dc.SetBackground(wx.Brush(_BACKGROUND))
         dc.Clear()
         if not self.plan:
@@ -186,7 +213,11 @@ class Preview(wx.Panel):
                 label_x + 6,
                 label_y + 22,
             )
-        width, height = self.GetClientSize()
+        dc.SetPen(wx.Pen(_VCUT, 1, wx.PENSTYLE_LONG_DASH))
+        for line in self.vcuts:
+            start, end = self._screen_point(line[:2]), self._screen_point(line[2:])
+            dc.DrawLine(start.x, start.y, end.x, end.y)
+        width, height = size
         dc.SetTextForeground(_MUTED_TEXT)
         hint = "Wheel: zoom  ·  Drag: pan  ·  Double-click: fit"
         text_width, text_height = dc.GetTextExtent(hint)

@@ -1,6 +1,14 @@
 import wx
 import wx.dataview as dv
 
+ROTATIONS = ["0", "90", "180", "270"]
+EDITABLE_COLUMNS = 5  # board, quantity, padding, rotate, allow rotation; then measured metadata
+METADATA_COLUMNS = 5
+
+
+def new_row(path):
+    return [path, "1", "1", "0", True] + [""] * METADATA_COLUMNS
+
 
 class BoardDropTarget(wx.FileDropTarget):
     def __init__(self, table):
@@ -11,7 +19,7 @@ class BoardDropTarget(wx.FileDropTarget):
         added = False
         for filename in filenames:
             if filename.lower().endswith(".kicad_pcb"):
-                self.table.view.AppendItem([filename, "1", "1", "", "", "", "", ""])
+                self.table.view.AppendItem(new_row(filename))
                 added = True
         if added:
             self.table.notify_change()
@@ -26,11 +34,20 @@ class BoardTable(wx.Panel):
         self.view.AppendTextColumn("Board", width=420, mode=dv.DATAVIEW_CELL_EDITABLE)
         self.view.AppendTextColumn("Quantity", width=80, mode=dv.DATAVIEW_CELL_EDITABLE)
         self.view.AppendTextColumn("Padding mm", width=100, mode=dv.DATAVIEW_CELL_EDITABLE)
+        rotate = dv.DataViewColumn(
+            "Rotate", dv.DataViewChoiceRenderer(ROTATIONS, mode=dv.DATAVIEW_CELL_EDITABLE), 3, width=70
+        )
+        self.view.AppendColumn(rotate, "string")
+        self.view.AppendToggleColumn("Allow rotation", width=110, mode=dv.DATAVIEW_CELL_ACTIVATABLE)
         self.view.AppendTextColumn("Width mm", width=85)
         self.view.AppendTextColumn("Height mm", width=85)
         self.view.AppendTextColumn("Layers", width=60)
         self.view.AppendTextColumn("Thickness mm", width=100)
         self.view.AppendTextColumn("Rotations", width=90)
+        self.view.SetToolTip(
+            "Rotate: turn the board before packing (counter-clockwise). "
+            "Allow rotation: the packer may turn it by another 90 degrees."
+        )
         self.view.SetDropTarget(BoardDropTarget(self))
         buttons = wx.BoxSizer(wx.HORIZONTAL)
         for label, handler in (("Add", self._add), ("Remove", self._remove), ("Up", lambda event: self._move(-1)), ("Down", lambda event: self._move(1))):
@@ -46,7 +63,7 @@ class BoardTable(wx.Panel):
         with wx.FileDialog(self, "Add board", wildcard="KiCad boards (*.kicad_pcb)|*.kicad_pcb", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST | wx.FD_MULTIPLE) as dialog:
             if dialog.ShowModal() == wx.ID_OK:
                 for path in dialog.GetPaths():
-                    self.view.AppendItem([path, "1", "1", "", "", "", "", ""])
+                    self.view.AppendItem(new_row(path))
                 self.notify_change()
 
     def _remove(self, _event):
@@ -67,8 +84,9 @@ class BoardTable(wx.Panel):
         self.notify_change()
 
     def rows(self):
+        """[path, quantity, padding, rotate, allow rotation] per board."""
         return [
-            [str(self.view.GetValue(row, column)) for column in range(3)]
+            [str(self.view.GetValue(row, column)) for column in range(4)] + [bool(self.view.GetValue(row, 4))]
             for row in range(self.view.GetItemCount())
         ]
 
@@ -79,8 +97,8 @@ class BoardTable(wx.Panel):
     def set_rows(self, rows):
         self.view.DeleteAllItems()
         for row in rows:
-            values = [str(value) for value in row]
-            self.view.AppendItem(values + [""] * (8 - len(values)))
+            path, qty, margin, rotate, allow = row
+            self.view.AppendItem([str(path), str(qty), str(margin), str(rotate), bool(allow)] + [""] * METADATA_COLUMNS)
 
     def set_metadata(self, project, plan):
         sources = {source["original_path"]: source for source in plan["sources"]}
@@ -102,5 +120,5 @@ class BoardTable(wx.Panel):
                 inspection["thickness_iu"] / 1_000_000,
                 ",".join(rotations),
             ]
-            for column, value in enumerate(values, 3):
+            for column, value in enumerate(values, EDITABLE_COLUMNS):
                 self.view.SetValue(str(value), row, column)

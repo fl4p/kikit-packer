@@ -13,10 +13,13 @@ import wx
 import wx.dataview as dv
 import yaml
 
-from .board_table import BoardTable
+from .board_table import EDITABLE_COLUMNS, BoardTable
 from .events import EventCursor, read_events
 from .preview import Preview
 from .view_model import State, ViewModel
+
+
+PACK_CHOICES = ["auto", "free", "row", "column", "vcut"]
 
 
 class MainFrame(wx.Frame):
@@ -39,6 +42,8 @@ class MainFrame(wx.Frame):
             "bake_text": True,
             "bake_ref": False,
         }
+        # kept as loaded (the GUI edits only the mill radius); a new project verifies refills
+        self.loaded_post = {"origin": "top-left", "refill_zones": False, "verify_refill_areas": True}
         self._build()
         self.Bind(wx.EVT_CLOSE, self._on_close)
         if project is not None:
@@ -79,13 +84,24 @@ class MainFrame(wx.Frame):
         self.tab_hcount = wx.SpinCtrl(panel, min=1, max=100, initial=1)
         self.tab_vcount = wx.SpinCtrl(panel, min=1, max=100, initial=1)
         self.tab_min_distance = wx.SpinCtrlDouble(panel, min=0, max=1000, initial=0, inc=0.1)
-        self.cut_mode = wx.Choice(panel, choices=["none", "mousebites"])
+        self.cut_mode = wx.Choice(panel, choices=["none", "mousebites", "vcuts"])
         self.cut_mode.SetSelection(0)
         self.cut_drill = wx.SpinCtrlDouble(panel, min=0.01, max=10, initial=0.5, inc=0.05)
         self.cut_spacing = wx.SpinCtrlDouble(panel, min=0.01, max=10, initial=0.8, inc=0.05)
         self.cut_offset = wx.SpinCtrlDouble(panel, min=0, max=10, initial=0, inc=0.05)
         self.cut_prolong = wx.SpinCtrlDouble(panel, min=0, max=10, initial=0, inc=0.05)
         self.mill_radius = wx.SpinCtrlDouble(panel, min=0, max=100, initial=1, inc=0.1)
+        self.pack_mode = wx.Choice(panel, choices=PACK_CHOICES)
+        self.pack_mode.SetSelection(0)
+        self.pack_mode.SetToolTip(
+            "auto: free packing, or with V-cuts the best of row, column and free.\n"
+            "row / column: one row or column, in board order. vcut: the best of the three."
+        )
+        self.center = wx.CheckBox(panel, label="Center in row or column")
+        self.merge_titles = wx.CheckBox(panel, label="Title the panel after its boards")
+        self.merge_titles.SetValue(True)
+        self.merge_titles.SetToolTip("Panel title like '2x Sensor-B + Controller'; off keeps the authority's title.")
+        self.cut_offset.SetToolTip("Mousebites and V-cuts: move each cut this far into its board (V-cuts: below 1 mm).")
         self.allow_mixed_layers = wx.CheckBox(panel, label="Allow mixed layer subsets")
         self.allow_mixed_thickness = wx.CheckBox(panel, label="Allow mixed thickness")
         # Authority and output span the full width; the reference-only checkbox
@@ -100,8 +116,9 @@ class MainFrame(wx.Frame):
             ("Horizontal tabs", self.tab_hcount, "Vertical tabs", self.tab_vcount),
             ("Tab minimum distance mm", self.tab_min_distance, "Cut mode", self.cut_mode),
             ("Mousebite drill mm", self.cut_drill, "Mousebite spacing mm", self.cut_spacing),
-            ("Mousebite offset mm", self.cut_offset, "Mousebite prolong mm", self.cut_prolong),
-            ("Mill radius mm", self.mill_radius, "", None),
+            ("Cut offset mm", self.cut_offset, "Mousebite prolong mm", self.cut_prolong),
+            ("Pack", self.pack_mode, "", self.center),
+            ("Mill radius mm", self.mill_radius, "", self.merge_titles),
             ("", self.allow_mixed_layers, "", self.allow_mixed_thickness),
         ]
         row = 0
@@ -162,6 +179,9 @@ class MainFrame(wx.Frame):
             self.cut_offset,
             self.cut_prolong,
             self.mill_radius,
+            self.pack_mode,
+            self.center,
+            self.merge_titles,
             self.allow_mixed_layers,
             self.allow_mixed_thickness,
         ]
@@ -169,12 +189,16 @@ class MainFrame(wx.Frame):
             control.Bind(wx.EVT_FILEPICKER_CHANGED, self._on_dirty)
         for control in (
             self.reference_only,
+            self.center,
+            self.merge_titles,
             self.allow_mixed_layers,
             self.allow_mixed_thickness,
         ):
             control.Bind(wx.EVT_CHECKBOX, self._on_dirty)
-        for control in (self.tab_mode, self.cut_mode):
+        for control in (self.tab_mode, self.cut_mode, self.pack_mode):
             control.Bind(wx.EVT_CHOICE, self._on_dirty)
+        for control in (self.cut_mode, self.pack_mode):
+            control.Bind(wx.EVT_CHOICE, self._on_mode_changed)
         for control in (self.max_width, self.max_height):
             control.Bind(wx.EVT_TEXT, self._on_dirty)
         for control in (
@@ -190,6 +214,25 @@ class MainFrame(wx.Frame):
         for control in (self.tab_hcount, self.tab_vcount):
             control.Bind(wx.EVT_SPINCTRL, self._on_dirty)
         self.boards.view.Bind(dv.EVT_DATAVIEW_ITEM_VALUE_CHANGED, self._on_board_value_changed)
+        self._update_mode_controls()
+
+    def _resolved_pack(self):
+        choice = self.pack_mode.GetStringSelection()
+        if choice == "auto":  # the project format's default
+            return "vcut" if self.cut_mode.GetStringSelection() == "vcuts" else "free"
+        return choice
+
+    def _update_mode_controls(self):
+        """Enable only the settings the chosen cut and pack modes use."""
+        cuts = self.cut_mode.GetStringSelection()
+        for control in (self.cut_drill, self.cut_spacing, self.cut_prolong):
+            control.Enable(cuts == "mousebites")
+        self.cut_offset.Enable(cuts in {"mousebites", "vcuts"})
+        self.center.Enable(self._resolved_pack() != "free")
+
+    def _on_mode_changed(self, event):
+        self._update_mode_controls()
+        event.Skip()
 
     def _discard_prepared(self):
         if self.prepared is not None:
@@ -209,7 +252,7 @@ class MainFrame(wx.Frame):
         event.Skip()
 
     def _on_board_value_changed(self, event):
-        if event.GetColumn() >= 3:
+        if event.GetColumn() >= EDITABLE_COLUMNS:
             event.Skip()
             return
         self._on_dirty(event)
@@ -281,6 +324,8 @@ class MainFrame(wx.Frame):
         self.boards.Enable(not busy)
         for control in self._editable_controls + self.project_buttons:
             control.Enable(not busy)
+        if not busy:
+            self._update_mode_controls()
 
     def _number_or_none(self, control):
         text = control.GetValue().strip()
@@ -297,9 +342,20 @@ class MainFrame(wx.Frame):
                 return str(resolved)
 
         rows = []
-        for path, qty, margin in self.boards.rows():
-            rows.append({"board": serialized(path), "qty": int(qty), "margin_mm": float(margin)})
+        for path, qty, margin, rotate, allow_rotation in self.boards.rows():
+            row = {"board": serialized(path), "qty": int(qty), "margin_mm": float(margin)}
+            # as the project format reads them: giving `rotate` fixes the angle by default
+            if int(rotate) != 0:
+                row["rotate"] = int(rotate)
+            if allow_rotation != ("rotate" not in row):
+                row["allow_rotation"] = bool(allow_rotation)
+            rows.append(row)
         tab_mode = self.tab_mode.GetStringSelection()
+        panel_extra = {"merge_board_titles": self.merge_titles.GetValue()}
+        if self.pack_mode.GetStringSelection() != "auto":
+            panel_extra["pack"] = self.pack_mode.GetStringSelection()
+        if self.center.GetValue() and self._resolved_pack() != "free":
+            panel_extra["center"] = True
         return {
             "version": 1,
             "panel": {
@@ -325,15 +381,11 @@ class MainFrame(wx.Frame):
                     "offset_mm": self.cut_offset.GetValue(),
                     "prolong_mm": self.cut_prolong.GetValue(),
                 },
-                "post": {
-                    "mill_radius_mm": self.mill_radius.GetValue(),
-                    "origin": "top-left",
-                    "refill_zones": False,
-                    "verify_refill_areas": True,
-                },
+                "post": {**self.loaded_post, "mill_radius_mm": self.mill_radius.GetValue()},
                 "page": {"mode": "inherit"},
                 "allow_mixed_layers": self.allow_mixed_layers.GetValue(),
                 "allow_mixed_thickness": self.allow_mixed_thickness.GetValue(),
+                **panel_extra,
             },
             "boards": rows,
         }
@@ -366,7 +418,10 @@ class MainFrame(wx.Frame):
         if self.model.state != State.DIRTY:
             self.model.dirty()
         self.model.project_path = Path(path).resolve()
-        self.boards.set_rows([[str(board.board), board.qty, board.margin_mm] for board in project.boards])
+        self.boards.set_rows([
+            [str(board.board), board.qty, board.margin_mm, board.rotate_deg, board.allow_rotation]
+            for board in project.boards
+        ])
         if project.panel.authority is not None:
             self.authority.SetPath(str(project.panel.authority.board))
             self.reference_only.SetValue(project.panel.authority.reference_only)
@@ -386,6 +441,14 @@ class MainFrame(wx.Frame):
         self.cut_offset.SetValue(project.panel.cuts.offset_mm)
         self.cut_prolong.SetValue(project.panel.cuts.prolong_mm)
         self.mill_radius.SetValue(project.panel.post.mill_radius_mm)
+        post = asdict(project.panel.post)
+        post.pop("mill_radius_mm")
+        self.loaded_post = post
+        default_pack = "vcut" if project.panel.cuts.mode == "vcuts" else "free"
+        self.pack_mode.SetStringSelection("auto" if project.panel.pack == default_pack else project.panel.pack)
+        self.center.SetValue(project.panel.center)
+        self.merge_titles.SetValue(project.panel.merge_board_titles)
+        self._update_mode_controls()
         self.allow_mixed_layers.SetValue(project.panel.allow_mixed_layers)
         self.allow_mixed_thickness.SetValue(project.panel.allow_mixed_thickness)
         self.saved_revision = self.model.revision

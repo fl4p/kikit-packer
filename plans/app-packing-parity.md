@@ -1,6 +1,7 @@
 # Plan: one packer for the plugin and the app
 
-Status: steps 1 and 2 done (2026-12-03), steps 3 to 5 done (2026-12-15); steps 6 and 7 open. Decisions taken: 90° multiples only,
+Status: steps 1 and 2 done (2026-12-03), steps 3 to 5 done (2026-12-15), step 6 done
+(2026-12-16); step 7 open. Decisions taken: 90° multiples only,
 annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
@@ -215,6 +216,19 @@ selection, and the expected copy (selected the same way) expects that, so it pas
 Pack mode (choice), Center (checkbox), V-cuts in the cut-mode choice, Rotate and Allow
 rotation columns in the board table, Merge board titles (checkbox). The preview draws the V-cut
 lines when V-cuts are on.
+
+Done. The board table has Rotate (0/90/180/270) and Allow rotation columns, written as the
+project format reads them (`rotate` only when not 0, `allow_rotation` only when it differs from
+what `rotate` implies). The settings add V-cuts to the cut mode, Pack (`auto`, `free`, `row`,
+`column`, `vcut`; `auto` leaves the key out, and a loaded project whose mode is its cut mode's
+default shows `auto`), Center (enabled only when the packing is not free) and Merge board titles;
+mousebite drill, spacing and prolong are enabled only for mousebites, the offset for mousebites
+and V-cuts. The GUI also kept `post` at its own defaults before (refill verification on), so a
+loaded project's `verify_refill_areas: false` was lost; `post` is now kept as loaded, like
+`layout`. The preview draws the V-cuts `packcore.predicted_vcuts` expects (split out of
+`iter_vcut_conflicts`, unchanged), 3 mm past the panel as KiKit draws them; it can differ from
+KiKit's where KiKit puts no tab on a facing edge. An integration test loads a project with every
+new key into the real window and checks that the project it runs and saves is the same.
 
 ### 7. Docs and CI
 

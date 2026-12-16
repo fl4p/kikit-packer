@@ -9,9 +9,10 @@ import pytest
 
 pytest.importorskip("wx")
 
-from kikit_packer.gui.board_table import BoardDropTarget, BoardTable
+from kikit_packer.gui.board_table import EDITABLE_COLUMNS, BoardDropTarget, BoardTable
 from kikit_packer.gui.frame import MainFrame
 from kikit_packer.gui.preview import (
+    preview_vcuts,
     Preview,
     fit_transform,
     preview_instances,
@@ -86,7 +87,7 @@ def test_default_gui_project_data_requires_refill_verification(tmp_path: Path):
             return self.value
 
     frame = SimpleNamespace(
-        boards=SimpleNamespace(rows=lambda: [[str(board), "1", "1"]]),
+        boards=SimpleNamespace(rows=lambda: [[str(board), "1", "1", "0", True]]),
         authority=Control(str(board)),
         reference_only=Control(False),
         output=Control(str(tmp_path / "panel.kicad_pcb")),
@@ -104,10 +105,15 @@ def test_default_gui_project_data_requires_refill_verification(tmp_path: Path):
         cut_offset=Control(0.0),
         cut_prolong=Control(0.0),
         mill_radius=Control(0.0),
+        pack_mode=Control("auto"),
+        center=Control(False),
+        merge_titles=Control(True),
+        loaded_post={"origin": "top-left", "refill_zones": False, "verify_refill_areas": True},
         allow_mixed_layers=Control(False),
         allow_mixed_thickness=Control(False),
     )
     frame._number_or_none = lambda control: MainFrame._number_or_none(cast(Any, frame), control)
+    frame._resolved_pack = lambda: MainFrame._resolved_pack(cast(Any, frame))
     data = MainFrame._project_data(cast(Any, frame))
     assert data["panel"]["post"]["verify_refill_areas"] is True
 
@@ -192,7 +198,7 @@ def test_metadata_columns_do_not_invalidate_prepared_plan():
     frame = SimpleNamespace(dirty_count=0)
     frame._mark_dirty = lambda: setattr(frame, "dirty_count", frame.dirty_count + 1)
     frame._on_dirty = lambda event: MainFrame._on_dirty(cast(Any, frame), event)
-    metadata_event = Event(3)
+    metadata_event = Event(EDITABLE_COLUMNS)
     MainFrame._on_board_value_changed(cast(Any, frame), metadata_event)
     assert frame.dirty_count == 0
     assert metadata_event.skipped is True
@@ -305,3 +311,17 @@ def test_structural_change_discards_prepared_plan(tmp_path: Path):
     assert frame.prepared is None
     assert not prepared_root.exists()
     assert frame.preview_value is None
+
+
+def test_preview_draws_a_vcut_along_each_facing_edge():
+    plan = {"resolved_settings": {"project": {"cuts": {"mode": "vcuts", "offset_mm": "0.5"}}}}
+    mm = 1_000_000
+    instances = [{"substrate_bounds": [0, 0, 10 * mm, 5 * mm]}, {"substrate_bounds": [12 * mm, 0, 22 * mm, 5 * mm]}]
+    # each board's facing edge, moved 0.5 mm into that board, across the whole panel
+    # (3 mm past the panel, as KiKit draws them)
+    assert preview_vcuts(plan, instances) == [
+        [9_500_000, -3 * mm, 9_500_000, 8 * mm],
+        [12_500_000, -3 * mm, 12_500_000, 8 * mm],
+    ]
+    plan["resolved_settings"]["project"]["cuts"]["mode"] = "mousebites"
+    assert preview_vcuts(plan, instances) == []

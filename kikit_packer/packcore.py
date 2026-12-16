@@ -102,6 +102,20 @@ def iter_vcut_conflicts(rects, framed_sides=(False, False), offset=0, strict=Tru
     are checked in strict and non-strict mode alike. Such a line belongs to
     the boards whose edge it is.
     """
+    cuts = predicted_vcuts(rects, framed_sides, offset, strict, tol, frame_cuts)
+    blocked = extents or rects
+    for (axis, c), owners in sorted(cuts.items()):
+        for j, ((x0, y0, x1, y1), (bx0, by0, bx1, by1)) in enumerate(zip(rects, blocked)):
+            lo, hi = (bx0, bx1) if axis == "x" else (by0, by1)
+            if lo + tol < c < hi - tol and j not in owners:
+                lo, hi = (x0, x1) if axis == "x" else (y0, y1)
+                yield axis, c, j, max(0, min(c - lo, hi - c))
+
+
+def predicted_vcuts(rects, framed_sides=(False, False), offset=0, strict=True, tol=VCUT_TOLERANCE,
+                    frame_cuts=(False, False)):
+    """KiKit's V-cuts as iter_vcut_conflicts() predicts them: {(axis, coord): indices of the
+    boards whose edge each cut is}. An "x" cut is a vertical line at x = coord."""
     X0, Y0 = min(r[0] for r in rects), min(r[1] for r in rects)
     X1, Y1 = max(r[2] for r in rects), max(r[3] for r in rects)
     frame_lr, frame_tb = framed_sides
@@ -135,13 +149,7 @@ def iter_vcut_conflicts(rects, framed_sides=(False, False), offset=0, strict=Tru
         for c, k in ((Y0, 1), (Y1, 3)):
             cuts.setdefault(("y", c), set()).update(
                 i for i, r in enumerate(rects) if abs(r[k] - c) <= tol)
-    blocked = extents or rects
-    for (axis, c), owners in sorted(cuts.items()):
-        for j, ((x0, y0, x1, y1), (bx0, by0, bx1, by1)) in enumerate(zip(rects, blocked)):
-            lo, hi = (bx0, bx1) if axis == "x" else (by0, by1)
-            if lo + tol < c < hi - tol and j not in owners:
-                lo, hi = (x0, x1) if axis == "x" else (y0, y1)
-                yield axis, c, j, max(0, min(c - lo, hi - c))
+    return cuts
 
 
 def vcut_conflicts(*args, **kwargs):
