@@ -3,8 +3,6 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-
 
 def _project(tmp_path: Path, name: str, value) -> Path:
     path = tmp_path / name
@@ -13,7 +11,10 @@ def _project(tmp_path: Path, name: str, value) -> Path:
 
 
 def _base():
-    value = json.loads((ROOT / "example/long.kicad_pro").read_text())
+    from kikit_packer.companions import new_project
+
+    # the project the running KiCad writes; the example's .kicad_pro files are not in the repo
+    value = new_project()
     value["net_settings"]["netclass_patterns"] = [
         {"netclass": "Default", "pattern": "/A"},
         {"netclass": "Default", "pattern": "/B"},

@@ -1359,7 +1359,9 @@ def _titled_boards(pcbnew, directory: Path):
             block.SetComment(0, "keep me")
         board.SetTitleBlock(block)
         board.Save(str(target))
-    settings = json.loads((EXAMPLE / "long.kicad_pro").read_text())
+    from kikit_packer.companions import new_project
+
+    settings = new_project()  # the example's .kicad_pro files are not in the repo
     settings["text_variables"] = {"LONG_NAME": "Long board"}
     (directory / "long.kicad_pro").write_text(json.dumps(settings))
     return main, long
@@ -1437,7 +1439,9 @@ def _boards_with_projects(pcbnew, directory: Path):
     text.SetPosition(box.GetCenter())
     board.Add(text)
     board.Save(str(long))
-    settings = json.loads((EXAMPLE / "long.kicad_pro").read_text())
+    from kikit_packer.companions import new_project
+
+    settings = new_project()  # the example's .kicad_pro files are not in the repo
     (directory / "main.kicad_pro").write_text(json.dumps(settings, indent=2))
     power = dict(settings["net_settings"]["classes"][0], name="Power", clearance=0.3)
     settings["net_settings"]["classes"].append(power)
