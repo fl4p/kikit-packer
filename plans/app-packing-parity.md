@@ -1,7 +1,7 @@
 # Plan: one packer for the plugin and the app
 
 Status: steps 1 and 2 done (2026-12-03), steps 3 to 5 done (2026-12-15), step 6 done
-(2026-12-16); step 7 open. Decisions taken: 90° multiples only,
+(2026-12-16), step 7 done (2026-12-17). Decisions taken: 90° multiples only,
 annotations and framing in a later phase, new keys as optional keys of `version: 1`.
 
 ## Goal
@@ -236,6 +236,9 @@ README sections for the new keys; the changelog notes the layout change from ste
 runs unit and KiCad integration tests on every push (integration on Linux with KiCad 10 from the
 KiCad PPA). The macOS install as users get it is not run in CI: hosted macOS runners were often
 unavailable.
+
+Done: `CHANGELOG.md` (Unreleased) records the layout change, the default panel title, the
+project-file checks and the new keys; the README intro says what both forms share.
 
 ## Decisions needed
 

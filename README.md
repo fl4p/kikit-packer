@@ -12,7 +12,11 @@ It comes in two forms:
 - **The app** (`kikit-packer pack`, `kikit-packer gui`): a versioned project format, a CLI and a wxPython desktop UI,
   with immutable source snapshots, output verification and rollback-safe output. See [Install on macOS](#install-on-macos).
 - **The KiKit plugin** (`kikit panelize --layout 'plugin; code: kikit-packer.py.Plugin; ...'`): runs inside your own
-  KiKit command, with V-cut checks, row/column layouts and panel titles. See [KiKit plugin](#kikit-plugin).
+  KiKit command. See [KiKit plugin](#kikit-plugin).
+
+Both pack with the same code: V-cut checks, row/column layouts, 90° rotation and panel titles. The plugin
+also takes any rotation angle, boards from `kikit:Board` annotations and KiKit's framing; the app does not
+yet. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Example Output
 
